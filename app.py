@@ -1,5 +1,6 @@
 import queue
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -8,7 +9,7 @@ from duplicates import export_report, groups_for, plan, read_export
 from pass_live import LiveError, PassCLI
 
 HERE = Path(__file__).resolve().parent
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)
@@ -28,6 +29,8 @@ class App:
         self.can_write = False
         self.can_move = False
         self.busy = False
+        self.cancel_event = None
+        self.cancellable = False
         self.results = queue.Queue()
         root.title(f"Proton Pass 重複整理 v{APP_VERSION}")
         root.geometry("1210x680")
@@ -53,6 +56,7 @@ class App:
         self.sample_button = self.button(toolbar, "サンプル", lambda: self.load_file(HERE / "sample.csv"))
         self.live_button = self.button(toolbar, "ライブ読込", self.load_live)
         self.trash_button = self.button(toolbar, "ライブのゴミ箱", self.load_trash)
+        self.cancel_button = self.button(toolbar, "読込を中止", self.cancel_current)
 
         pane = ttk.Panedwindow(outer, orient="horizontal")
         pane.pack(fill="both", expand=True)
@@ -126,41 +130,77 @@ class App:
             (self.restore, self.mode == "trash" and self.can_write and bool(selected)),
         ):
             button.configure(state="normal" if enabled and not self.busy else "disabled")
+        self.cancel_button.configure(
+            state="normal" if self.busy and self.cancellable and
+            self.cancel_event and not self.cancel_event.is_set() else "disabled")
 
     def close(self):
         if self.busy:
-            messagebox.showinfo("処理中", "結果が表示されるまでお待ちください。", parent=self.root)
+            note = "「読込を中止」を押してから閉じてください。" if self.cancellable else "結果が表示されるまでお待ちください。"
+            messagebox.showinfo("処理中", note, parent=self.root)
         else:
             self.root.destroy()
 
-    def background(self, message, job, finished, failed=None):
+    def cancel_current(self):
+        if self.cancel_event and self.cancellable:
+            self.cancel_event.set()
+            self.status.set("CLI の読み込みを中止しています…")
+            self.update_buttons()
+
+    def background(self, message, job, finished, failed=None, cancellable=False):
         self.busy = True
+        self.cancel_event = threading.Event()
+        self.cancellable = cancellable
+        started = time.monotonic()
+        last_message = [message]
+        last_elapsed = [-1]
         self.status.set(message)
         self.update_buttons()
 
+        def report(message):
+            self.results.put(("progress", message, None))
+
         def worker():
             try:
-                self.results.put((True, job()))
+                value = job(report) if cancellable else job()
+                self.results.put(("result", True, value))
             except (LiveError, ValueError) as exc:
-                self.results.put((False, str(exc) if isinstance(exc, LiveError) else
+                self.results.put(("result", False, str(exc) if isinstance(exc, LiveError) else
                                   "入力形式を確認してください。"))
             except Exception:
-                self.results.put((False, "処理できませんでした。入力と CLI の版を確認してください。"))
+                self.results.put(("result", False, "処理できませんでした。入力と CLI の版を確認してください。"))
 
         def poll():
             try:
-                success, value = self.results.get_nowait()
+                kind, success, value = self.results.get_nowait()
             except queue.Empty:
+                if cancellable and not self.cancel_event.is_set():
+                    elapsed = int(time.monotonic() - started)
+                    if elapsed != last_elapsed[0]:
+                        self.status.set(f"{last_message[0]}  ·  経過 {elapsed // 60}:{elapsed % 60:02d}")
+                        last_elapsed[0] = elapsed
+                self.root.after(75, poll)
+                return
+            if kind == "progress":
+                last_message[0] = success
+                last_elapsed[0] = -1
+                self.status.set(success)
                 self.root.after(75, poll)
                 return
             self.busy = False
+            was_cancelled = self.cancel_event.is_set()
+            self.cancel_event = None
+            self.cancellable = False
             if success:
                 finished(value)
             else:
                 if failed:
                     failed()
-                self.status.set(value)
-                messagebox.showerror("処理結果", value, parent=self.root)
+                if was_cancelled:
+                    self.status.set("CLI の読み込みを中止しました。")
+                else:
+                    self.status.set(value)
+                    messagebox.showerror("処理結果", value, parent=self.root)
             self.update_buttons()
 
         threading.Thread(target=worker, daemon=True).start()
@@ -177,17 +217,23 @@ class App:
                         lambda items: self.install("offline", items))
 
     def load_source(self, state):
-        def job():
+        def job(report):
             cli = self.cli_factory()
+            cli.cancel_event = self.cancel_event
+            cli.progress = report
+            report("保管庫一覧を取得しています…")
             vaults = cli.vaults()
+            report("ログイン項目を読み込んでいます…")
             items = cli.listing(vaults, state)
+            report("利用できる操作を確認しています…")
             return vaults, list(items.values()), cli.supports_writes(), cli.supports_move()
 
         def finish(result):
             self.vaults, items, self.can_write, self.can_move = result
             self.install("live" if state == "active" else "trash", items)
 
-        self.background("公式 CLI からログイン項目を読み込んでいます…", job, finish)
+        self.background("公式 CLI からログイン項目を読み込んでいます…", job, finish,
+                        cancellable=True)
 
     def load_live(self):
         self.load_source("active")

@@ -65,6 +65,8 @@ class PassCLI:
         if not self.exe:
             raise LiveError("ライブ接続には、Proton Pass の公式補助プログラム（Proton Pass CLI）が別途必要です。まだ入れていない場合は、次の公式ページからインストールしてください。\nhttps://protonpass.github.io/pass-cli/get-started/installation/\n\nCSV の読込・重複確認・整理結果の保存は、これを入れなくても使えます。")
         self.full_list_flag = None
+        self.progress = lambda message: None
+        self.cancel_event = None
 
     def run(self, *args, reason="Review duplicate login metadata"):
         env = dict(os.environ)
@@ -72,13 +74,42 @@ class PassCLI:
         env.update(PASS_LOG_LEVEL="off", PROTON_PASS_DISABLE_TELEMETRY="1",
                    PROTON_PASS_AGENT_REASON=reason)
         try:
-            result = subprocess.run(
+            if self.cancel_event and self.cancel_event.is_set():
+                raise LiveError("読み込みを中止しました。")
+            process = subprocess.Popen(
                 [self.exe, *args], env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-        except (subprocess.TimeoutExpired, OSError):
-            raise LiveError("CLI が応答しません。ローカルの CLI と接続を確認してください。") from None
+            started = time.monotonic()
+            while True:
+                if self.cancel_event and self.cancel_event.is_set():
+                    process.terminate()
+                    try:
+                        process.communicate(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                    raise LiveError("読み込みを中止しました。")
+                try:
+                    stdout, _ = process.communicate(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() - started >= 45:
+                        process.terminate()
+                        try:
+                            process.communicate(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.communicate()
+                        raise LiveError("CLI が45秒以内に応答しませんでした。保管庫が大きい場合は時間をおいて再試行してください。")
+        except (OSError, subprocess.SubprocessError):
+            raise LiveError("CLI を起動できません。ローカルの CLI と接続を確認してください。") from None
+        class Result:
+            pass
+        result = Result()
+        result.returncode = process.returncode
+        result.stdout = stdout
         if result.returncode:
             raise LiveError("CLI が処理を拒否しました。ログイン状態・権限・CLI の版を確認してください。")
         return result.stdout
@@ -107,7 +138,8 @@ class PassCLI:
             help_text = self.run("item", "list", "--help")
             self.full_list_flag = ("--show-secrets",) if b"--show-secrets" in help_text else ()
         items = {}
-        for share, name in vaults.items():
+        for index, (share, name) in enumerate(vaults.items(), 1):
+            self.progress(f"ログイン項目を読み込み中…  保管庫 {index}/{len(vaults)}")
             payload = self.json("item", "list", f"--share-id={share}",
                                 "--filter-type", "login", "--filter-state", state, *self.full_list_flag)
             for row in records(payload, "items"):

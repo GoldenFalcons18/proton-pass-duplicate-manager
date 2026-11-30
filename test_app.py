@@ -142,6 +142,37 @@ class LiveTests(unittest.TestCase):
             checked_id("", "保管庫 ID")
         self.assertNotIn("secret", str(raised.exception))
 
+    def test_cli_read_can_be_cancelled_while_waiting(self):
+        from threading import Event
+        import subprocess
+
+        cancel = Event()
+
+        class WaitingProcess:
+            returncode = -15
+
+            def __init__(self):
+                self.terminated = False
+                self.communicate_calls = 0
+
+            def communicate(self, timeout=None):
+                self.communicate_calls += 1
+                if self.communicate_calls == 1:
+                    cancel.set()
+                    raise subprocess.TimeoutExpired("mock", timeout)
+                return b"", None
+
+            def terminate(self):
+                self.terminated = True
+
+        process = WaitingProcess()
+        cli = PassCLI("mock")
+        cli.cancel_event = cancel
+        with patch("pass_live.subprocess.Popen", return_value=process):
+            with self.assertRaisesRegex(LiveError, "中止"):
+                cli.run("item", "list")
+        self.assertTrue(process.terminated)
+
     def setUp(self):
         self.cli = FakeCLI()
         self.vaults = self.cli.vaults()
@@ -202,7 +233,7 @@ class GuiTests(unittest.TestCase):
         try:
             root.withdraw()
             app = App(root)
-            self.assertIn("v1.0.2", root.title())
+            self.assertIn("v1.0.3", root.title())
             app.install("offline", read_export(Path(__file__).with_name("sample.csv")))
             index = app.group_keys.index(("google.com", "crew@example.invalid"))
             app.group_list.selection_clear(0, "end")
