@@ -27,6 +27,8 @@ jobs:
           python-version: "3.12"
       - name: PyInstaller をインストール
         run: python -m pip install pyinstaller
+      - name: 合成データのテスト
+        run: python -m unittest -v
       - name: exe をビルド
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name ProtonPassDuplicateManager --add-data "PUBLIC-SUFFIX-LICENSE.md;." --add-data "sample.csv;." app.py
       - name: リリースを作成して exe を添付
