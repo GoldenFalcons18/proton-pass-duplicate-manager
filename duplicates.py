@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
+from app_resources import resource_dir
 
-HERE = Path(__file__).resolve().parent
+HERE = resource_dir(__file__)
 
 
 @lru_cache(maxsize=1)
