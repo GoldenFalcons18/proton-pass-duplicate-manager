@@ -12,7 +12,7 @@ from diagnostic_log import LOG_PATH, event as log_event
 from app_resources import resource_dir
 
 HERE = resource_dir(__file__)
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)
