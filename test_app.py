@@ -260,7 +260,7 @@ class LiveTests(unittest.TestCase):
     def test_cli_discovery_in_standard_windows_install_folder(self):
         for folder in ("ProtonPass", "Proton Pass CLI"):
             with self.subTest(folder=folder):
-                with tempfile.TemporaryDirectory(dir=Path(__file__).parent.parent / "work") as temp:
+                with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temp:
                     executable = Path(temp) / "Programs" / folder / "pass-cli.exe"
                     executable.parent.mkdir(parents=True)
                     executable.touch()
