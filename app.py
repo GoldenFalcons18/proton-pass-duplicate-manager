@@ -8,6 +8,7 @@ from duplicates import export_report, groups_for, plan, read_export
 from pass_live import LiveError, PassCLI
 
 HERE = Path(__file__).resolve().parent
+APP_VERSION = "1.0.1"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)
@@ -28,7 +29,7 @@ class App:
         self.can_move = False
         self.busy = False
         self.results = queue.Queue()
-        root.title("Proton Pass 重複整理")
+        root.title(f"Proton Pass 重複整理 v{APP_VERSION}")
         root.geometry("1210x680")
         root.minsize(820, 490)
         root.configure(background="#f3f5fb")
@@ -43,7 +44,7 @@ class App:
 
         outer = ttk.Frame(root, padding=18)
         outer.pack(fill="both", expand=True)
-        ttk.Label(outer, text="Proton Pass 重複整理", font=("Yu Gothic UI", 21, "bold")).pack(anchor="w")
+        ttk.Label(outer, text=f"Proton Pass 重複整理  v{APP_VERSION}", font=("Yu Gothic UI", 21, "bold")).pack(anchor="w")
         self.status = tk.StringVar(value="ファイルを開くか、公式 CLI にログインしてライブ読込を選びます。")
         ttk.Label(outer, textvariable=self.status, wraplength=795).pack(anchor="w", pady=(4, 12))
         toolbar = ttk.Frame(outer)
@@ -430,4 +431,5 @@ if __name__ == "__main__":
     root = tk.Tk()
     App(root)
     root.mainloop()
+
 
