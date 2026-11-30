@@ -62,7 +62,7 @@ class PassCLI:
     def __init__(self, exe=None):
         self.exe = exe or locate_pass_cli()
         if not self.exe:
-            raise LiveError("Proton Pass CLI が見つかりません。公式 CLI をインストールしてからアプリを起動し直してください。")
+            raise LiveError("ライブ接続には、Proton Pass の公式補助プログラム（Proton Pass CLI）が別途必要です。まだ入れていない場合は、次の公式ページからインストールしてください。\nhttps://protonpass.github.io/pass-cli/get-started/installation/\n\nCSV の読込・重複確認・整理結果の保存は、これを入れなくても使えます。")
         self.full_list_flag = None
 
     def run(self, *args, reason="Review duplicate login metadata"):
@@ -265,6 +265,7 @@ def locate_pass_cli():
     candidates = []
     if local:
         candidates.extend([
+            Path(local) / "Programs" / "ProtonPass" / "pass-cli.exe",
             Path(local) / "Programs" / "Proton Pass CLI" / "pass-cli.exe",
             Path(local) / "Programs" / "pass-cli" / "pass-cli.exe",
             Path(local) / "Programs" / "ProtonPass" / "pass-cli.exe",
@@ -275,4 +276,5 @@ def locate_pass_cli():
         Path(sys.executable).parent / "pass-cli",
     ])
     return next((str(path) for path in candidates if path.is_file()), None)
+
 
