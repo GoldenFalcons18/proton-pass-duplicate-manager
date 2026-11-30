@@ -1,0 +1,11 @@
+name,url,email,username,password,totp,type,has_passkeys
+Google 本番,"https://accounts.google.com/login, https://mail.google.com",crew@example.invalid,crew,synthetic-1,,login,yes
+Google 旧登録,https://drive.google.com,crew@example.invalid,crew-old,synthetic-2,,login,no
+Google 別アカウント,https://mail.google.com,other@example.invalid,other,synthetic-3,,login,no
+Amazon 購入,https://www.amazon.co.jp,wallet@example.invalid,wallet,synthetic-4,,login,
+Amazon 出品,https://sellercentral.amazon.co.jp,wallet@example.invalid,wallet-old,synthetic-5,,login,no
+Amazon 米国,https://www.amazon.com,wallet@example.invalid,wallet,synthetic-6,,login,no
+チーム A,https://one.github.io,crew@example.invalid,crew,synthetic-7,,login,no
+チーム B,https://two.github.io,crew@example.invalid,crew,synthetic-8,,login,no
+メモ,https://accounts.google.com,crew@example.invalid,,synthetic-note,,note,
+
