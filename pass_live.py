@@ -4,7 +4,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
+from pathlib import Path
 
 from duplicates import Item, hosts_from, passkey_status
 
@@ -58,9 +60,9 @@ def login_item(raw, share, name):
 
 class PassCLI:
     def __init__(self, exe=None):
-        self.exe = exe or shutil.which("pass-cli.exe")
+        self.exe = exe or locate_pass_cli()
         if not self.exe:
-            raise LiveError("公式 pass-cli.exe が見つかりません。導入後に起動し直してください。")
+            raise LiveError("Proton Pass CLI が見つかりません。公式 CLI をインストールしてからアプリを起動し直してください。")
         self.full_list_flag = None
 
     def run(self, *args, reason="Review duplicate login metadata"):
@@ -213,6 +215,7 @@ class PassCLI:
                 return location + "フォルダへの移動結果が未確認です。再読込して確認してください。"
         return f"移動を確認しました。{vaults[destination]} / {folder_name}"
 
+
     def change(self, targets, keepers, vaults, restore=False):
         """Stop at the first unverified mutation. Always check a failed command's effect."""
         if not self.supports_writes():
@@ -252,4 +255,24 @@ class PassCLI:
             except LiveError:
                 return verified, "状態を確認できません。公式アプリまたは再読込で確認してください。"
         return verified, ""
+
+def locate_pass_cli():
+    for command in ("pass-cli.exe", "pass-cli"):
+        found = shutil.which(command)
+        if found and Path(found).is_file():
+            return found
+    local = os.environ.get("LOCALAPPDATA")
+    candidates = []
+    if local:
+        candidates.extend([
+            Path(local) / "Programs" / "Proton Pass CLI" / "pass-cli.exe",
+            Path(local) / "Programs" / "pass-cli" / "pass-cli.exe",
+            Path(local) / "Programs" / "ProtonPass" / "pass-cli.exe",
+            Path(local) / "Proton Pass CLI" / "pass-cli.exe",
+        ])
+    candidates.extend([
+        Path(sys.executable).parent / "pass-cli.exe",
+        Path(sys.executable).parent / "pass-cli",
+    ])
+    return next((str(path) for path in candidates if path.is_file()), None)
 
