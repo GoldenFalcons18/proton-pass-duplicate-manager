@@ -1,0 +1,255 @@
+"""Local adapter for Proton's official pass-cli executable."""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import time
+
+from duplicates import Item, hosts_from, passkey_status
+
+
+class LiveError(Exception):
+    pass
+
+
+def records(payload, field):
+    result = payload.get(field) if isinstance(payload, dict) else payload
+    if not isinstance(result, list) or not all(isinstance(row, dict) for row in result):
+        raise LiveError("CLI の JSON 形式に対応していません。CLI を更新してください。")
+    return result
+
+
+def first_text(data, *keys):
+    return next((data[key] for key in keys if isinstance(data.get(key), str)), "")
+
+
+def checked_id(value):
+    if not value or value.startswith("-") or any(c.isspace() or ord(c) < 32 for c in value):
+        raise LiveError("CLI の識別子を確認できません。")
+    return value
+
+
+def login_item(raw, share, name):
+    item_id = checked_id(first_text(raw, "id", "item_id"))
+    if raw.get("share_id", share) != share:
+        raise LiveError("CLI の保管庫 ID が一致しません。")
+    meta = raw.get("content")
+    meta = meta if isinstance(meta, dict) else {}
+    inner = meta.get("content", meta)
+    inner = inner if isinstance(inner, dict) else {}
+    login = inner.get("Login", inner.get("login"))
+    if not isinstance(login, dict):
+        login = next((candidate for candidate in (inner, raw)
+                      if "urls" in candidate or "url" in candidate), None)
+    if login is None:
+        raise LiveError("CLI のログイン項目形式に対応していません。")
+    if first_text(raw, "item_type", "type").lower() not in ("", "login"):
+        raise LiveError("CLI がログイン以外の項目を返しました。")
+    version_data = [meta, login, raw.get("revision"), raw.get("modify_time")]
+    version = hashlib.sha256(json.dumps(version_data, sort_keys=True).encode()).hexdigest()
+    return Item((share, item_id), first_text(meta, "title", "name") or first_text(raw, "title", "name"),
+                first_text(login, "email", "item_email", "itemEmail").strip(),
+                first_text(login, "username", "item_username", "itemUsername").strip(),
+                hosts_from(login.get("urls", login.get("url")) or []), name, version,
+                passkey_status(login.get("passkeys", login.get("pass_keys"))),
+                first_text(raw, "folder_id"))
+
+
+class PassCLI:
+    def __init__(self, exe=None):
+        self.exe = exe or shutil.which("pass-cli.exe")
+        if not self.exe:
+            raise LiveError("公式 pass-cli.exe が見つかりません。導入後に起動し直してください。")
+        self.full_list_flag = None
+
+    def run(self, *args, reason="Review duplicate login metadata"):
+        env = dict(os.environ)
+        env.pop("PROTON_PASS_PERSONAL_ACCESS_TOKEN", None)
+        env.update(PASS_LOG_LEVEL="off", PROTON_PASS_DISABLE_TELEMETRY="1",
+                   PROTON_PASS_AGENT_REASON=reason)
+        try:
+            result = subprocess.run(
+                [self.exe, *args], env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            raise LiveError("CLI が応答しません。ローカルの CLI と接続を確認してください。") from None
+        if result.returncode:
+            raise LiveError("CLI が処理を拒否しました。ログイン状態・権限・CLI の版を確認してください。")
+        return result.stdout
+
+    def json(self, *args):
+        try:
+            return json.loads(self.run(*args, "--output", "json"))
+        except (ValueError, UnicodeError):
+            raise LiveError("CLI から JSON を読み取れません。") from None
+
+    def vaults(self):
+        vaults = {}
+        for row in records(self.json("vault", "list"), "vaults"):
+            share = checked_id(first_text(row, "share_id"))
+            content = row.get("content")
+            name = first_text(row, "name", "vault_name")
+            if not name and isinstance(content, dict):
+                name = first_text(content, "name", "title")
+            vaults[share] = name or f"保管庫 {share[:8]}"
+        return vaults
+
+    def listing(self, vaults, state):
+        if not vaults:
+            return {}
+        if self.full_list_flag is None:
+            help_text = self.run("item", "list", "--help")
+            self.full_list_flag = ("--show-secrets",) if b"--show-secrets" in help_text else ()
+        items = {}
+        for share, name in vaults.items():
+            payload = self.json("item", "list", "--share-id", share,
+                                "--filter-type", "login", "--filter-state", state, *self.full_list_flag)
+            for row in records(payload, "items"):
+                item = login_item(row, share, name)
+                if item.key in items:
+                    raise LiveError("CLI が重複した識別子を返しました。")
+                reported = row.get("state")
+                if isinstance(reported, str) and reported.lower() in ("active", "trashed"):
+                    if reported.lower() != state:
+                        raise LiveError("CLI の状態フィルターを確認できません。")
+                items[item.key] = item
+        return items
+
+    def supports_writes(self):
+        for command in ("trash", "untrash"):
+            try:
+                help_text = self.run("item", command, "--help")
+            except LiveError:
+                return False
+            if b"--share-id" not in help_text or b"--item-id" not in help_text:
+                return False
+        return True
+
+    def supports_move(self):
+        try:
+            help_text = self.run("item", "move", "--help")
+        except LiveError:
+            return False
+        return all(flag in help_text for flag in
+                   (b"--from-share-id", b"--to-share-id", b"--to-folder-id", b"--to-share-root"))
+
+    def folders(self, share):
+        rows = records(self.json("folder", "list", "--share-id", share), "folders")
+        names = {}
+        parents = {}
+        for row in rows:
+            key = checked_id(first_text(row, "id", "folder_id"))
+            content = row.get("content")
+            name = first_text(row, "name", "title", "folder_name")
+            if not name and isinstance(content, dict):
+                name = first_text(content, "name", "title")
+            names[key] = name or key
+            parents[key] = first_text(row, "parent_id", "parent_folder_id")
+        paths = {"": "保管庫の直下"}
+        for key, name in names.items():
+            parts = [name]
+            seen = {key}
+            parent = parents[key]
+            while parent in names and parent not in seen:
+                seen.add(parent)
+                parts.append(names[parent])
+                parent = parents[parent]
+            paths[key] = " / ".join(reversed(parts))
+        return paths
+
+    def move_kept(self, item, vaults, destination, folder, folder_name):
+        if self.vaults() != vaults or self.folders(destination).get(folder) != folder_name:
+            raise LiveError("移動先が変わりました。再読込してください。")
+        source = item.key[0]
+        relevant = {key: vaults[key] for key in {source, destination}}
+        current = self.listing(relevant, "active")
+        if current.get(item.key) != item:
+            raise LiveError("項目が変更されました。再読込してください。")
+        if destination == source and folder == item.folder:
+            return "既に指定の場所にあります。"
+
+        def move(target, *args):
+            output = self.run("item", "move", "--from-share-id", target.key[0],
+                              "--item-id", target.key[1], *args,
+                              reason="Move a retained login to the user's confirmed destination")
+            try:
+                return checked_id(output.decode("utf-8").strip())
+            except UnicodeError:
+                raise LiveError("移動後の項目 ID を読み取れません。") from None
+
+        def check_move(key, expected_folder, previous=None):
+            for pause in (0, 0.4, 1.0):
+                time.sleep(pause)
+                updated = self.listing(relevant, "active")
+                found = updated.get(key)
+                if (found and found.folder == expected_folder and
+                        (found.title, found.email, found.username, found.hosts, found.passkeys) ==
+                        (item.title, item.email, item.username, item.hosts, item.passkeys) and
+                        (previous is None or previous not in updated)):
+                    return found
+            raise LiveError("移動先を確認できません。")
+
+        try:
+            if destination != source:
+                new_id = move(item, "--to-share-id", destination)
+                if (destination, new_id) in current:
+                    raise LiveError("移動先の項目 ID が既に存在します。")
+                item = check_move((destination, new_id), "", item.key)
+        except LiveError:
+            return "保管庫間の移動結果が未確認です。再読込して移動元と移動先を確認してください。"
+        if item.folder != folder:
+            try:
+                if self.folders(destination).get(folder) != folder_name:
+                    raise LiveError("フォルダが変更されました。")
+                destination_args = ("--to-folder-id", folder) if folder else ("--to-share-root",)
+                if move(item, *destination_args) != item.key[1]:
+                    raise LiveError("移動後の項目 ID が一致しません。")
+                check_move(item.key, folder)
+            except LiveError:
+                location = f"保管庫「{vaults[destination]}」への移動は確認済みです。" if source != destination else ""
+                return location + "フォルダへの移動結果が未確認です。再読込して確認してください。"
+        return f"移動を確認しました。{vaults[destination]} / {folder_name}"
+
+    def change(self, targets, keepers, vaults, restore=False):
+        """Stop at the first unverified mutation. Always check a failed command's effect."""
+        if not self.supports_writes():
+            raise LiveError("この CLI ではゴミ箱への移動と復元を利用できません。")
+        if self.vaults() != vaults:
+            raise LiveError("保管庫の一覧が変わりました。再読込してください。")
+        before, after = ("trashed", "active") if restore else ("active", "trashed")
+        command = "untrash" if restore else "trash"
+        reason = "Restore a login selected by the user" if restore else "Trash a reviewed duplicate login"
+        verified = []
+        for target in targets:
+            relevant = {key: vaults[key] for key in {target.key[0], *(k.key[0] for k in keepers)}}
+            marked = {target.key[0]: vaults[target.key[0]]}
+            try:
+                current = self.listing(relevant, before)
+                if current.get(target.key) != target or any(current.get(i.key) != i for i in keepers):
+                    return verified, "項目が変更されました。再読込して確認してください。"
+                failure = False
+                try:
+                    self.run("item", command, "--share-id", target.key[0],
+                             "--item-id", target.key[1], reason=reason)
+                except LiveError:
+                    failure = True
+                for pause in (0, 0.4, 1.0):
+                    time.sleep(pause)
+                    source = self.listing(relevant, before)
+                    destination = self.listing(marked, after)
+                    if target.key not in source and target.key in destination:
+                        verified.append(target)
+                        if any(source.get(i.key) != i for i in keepers):
+                            return verified, "残す項目の状態が変わったため、処理を停止しました。"
+                        break
+                else:
+                    return verified, "移動結果が未確認です。公式アプリまたは再読込で状態を確認してください。"
+                if failure:
+                    return verified, "CLI がエラーを返しました。上記の件数は状態を確認できた項目です。"
+            except LiveError:
+                return verified, "状態を確認できません。公式アプリまたは再読込で確認してください。"
+        return verified, ""
+
