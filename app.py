@@ -12,7 +12,7 @@ from diagnostic_log import LOG_PATH, event as log_event
 from app_resources import resource_dir
 
 HERE = resource_dir(__file__)
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.1.0"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)
@@ -24,6 +24,7 @@ class App:
         self.cli_factory = cli_factory
         self.mode = ""
         self.groups = {}
+        self.all_items = []
         self.choices = {}
         self.visible = []
         self.trash = []
@@ -31,6 +32,7 @@ class App:
         self.vaults = {}
         self.can_write = False
         self.can_move = False
+        self.can_update = False
         self.busy = False
         self.cancel_event = None
         self.cancellable = False
@@ -94,6 +96,7 @@ class App:
         self.remove = self.button(row, "除外候補", lambda: self.mark("remove"))
         self.clear = self.button(row, "保留", lambda: self.mark(""))
         self.move = self.button(row, "残す項目の移動先…", self.move_dialog)
+        self.merge = self.button(row, "URLを統合…", self.merge_dialog)
         self.preview = self.button(row, "プレビュー…", self.preview_plan)
         self.restore = self.button(row, "選んだ項目を復元…", self.preview_restore)
         self.update_buttons()
@@ -134,6 +137,10 @@ class App:
             (self.clear, can_mark), (self.preview, active_view and bool(self.groups)),
             (self.move, self.mode == "live" and self.can_move and len(selected) == 1
              and self.choices.get(selected[0].key) == "keep"),
+            (self.merge, self.mode == "live" and self.can_update and len(selected) == 1
+             and self.choices.get(selected[0].key) == "keep" and
+             self.group_list.curselection() and len(self.groups.get(
+                 self.group_keys[self.group_list.curselection()[0]], [])) > 1),
             (self.restore, self.mode == "trash" and self.can_write and bool(selected)),
         ):
             button.configure(state="normal" if enabled and not self.busy else "disabled")
@@ -279,10 +286,10 @@ class App:
             groups = groups_for(items) if state == "active" else {}
             log_event("grouping_completed", stage="live-load", item_count=len(items),
                       group_count=len(groups))
-            return vaults, items, groups, cli.supports_writes(), cli.supports_move()
+            return vaults, items, groups, cli.supports_writes(), cli.supports_move(), cli.supports_update()
 
         def finish(result):
-            self.vaults, items, groups, self.can_write, self.can_move = result
+            self.vaults, items, groups, self.can_write, self.can_move, self.can_update = result
             self.install("live" if state == "active" else "trash", items, groups)
 
         self.background("公式 CLI からログイン項目を読み込んでいます…", job, finish,
@@ -294,14 +301,19 @@ class App:
     def load_trash(self):
         self.load_source("trashed")
 
-    def install(self, mode, items, prepared_groups=None):
+    def install(self, mode, items, prepared_groups=None, preserve=False, preferred_group=None):
         log_event("ui_render_started", stage=mode, item_count=len(items))
         started = time.monotonic()
         self.mode = mode
-        self.choices = {}
+        if not preserve:
+            self.choices = {}
+        self.all_items = list(items)
         self.groups = (prepared_groups if prepared_groups is not None else
                        groups_for(items) if mode in ("offline", "live") else {})
         self.trash = items if mode == "trash" else []
+        if preserve:
+            valid = {item.key for members in self.groups.values() for item in members}
+            self.choices = {key: value for key, value in self.choices.items() if key in valid}
         self.group_keys = list(self.groups)
         self.render_generation += 1
         generation = self.render_generation
@@ -319,9 +331,9 @@ class App:
                   item_count=len(items), group_count=len(self.group_keys))
         self.busy = True
         self.update_buttons()
-        self._insert_group_chunk(generation, 0)
+        self._insert_group_chunk(generation, 0, preferred_group)
 
-    def _insert_group_chunk(self, generation, offset):
+    def _insert_group_chunk(self, generation, offset, preferred_group=None):
         if generation != self.render_generation:
             return
         stop = min(offset + 300, len(self.group_keys))
@@ -329,10 +341,11 @@ class App:
             self.group_list.insert("end", f"{site}  ({len(self.groups[site, account])})  {account}")
         if stop < len(self.group_keys):
             self.status.set(f"重複候補を表示しています… {stop}/{len(self.group_keys)}")
-            self.root.after(1, lambda: self._insert_group_chunk(generation, stop))
+            self.root.after(1, lambda: self._insert_group_chunk(generation, stop, preferred_group))
             return
         if self.group_keys:
-            self.group_list.selection_set(0)
+            index = self.group_keys.index(preferred_group) if preferred_group in self.group_keys else 0
+            self.group_list.selection_set(index)
         self.busy = False
         self.render_items()
         log_event("ui_render_completed", stage=self.mode, group_count=len(self.group_keys))
@@ -454,27 +467,113 @@ class App:
                     lambda: self.apply_change(targets, [], restore=True),
                     f"{len(targets)} 件をゴミ箱から元の保管庫に戻します。")
 
-    def invalidate(self, text):
-        self.install("", [])
+    def current_group(self):
+        selected = self.group_list.curselection()
+        return self.group_keys[selected[0]] if selected else None
+
+    def refresh_after_action(self, items, text, preferred_group=None):
+        """Update the current screen without blanking the remaining candidates."""
+        groups = groups_for(items) if self.mode in ("offline", "live") else {}
+        self.install(self.mode, items, groups, preserve=True, preferred_group=preferred_group)
         self.status.set(text)
 
     def apply_change(self, targets, keepers, restore=False):
         vaults = self.vaults.copy()
         verb = "復元" if restore else "ゴミ箱への移動"
+        preferred_group = self.current_group()
 
         def finish(result):
             verified, detail = result
             summary = f"{verb}を確認できた項目 {len(verified)} / {len(targets)} 件。"
-            self.invalidate(summary + detail + " ライブ読込またはゴミ箱を開いて確認できます。")
+            verified_keys = {item.key for item in verified}
+            if self.mode == "live" and not restore:
+                updated = [item for item in self.all_items if item.key not in verified_keys]
+            elif self.mode == "trash" and restore:
+                updated = [item for item in self.all_items if item.key not in verified_keys]
+            else:
+                updated = list(self.all_items)
+            self.refresh_after_action(updated, summary + detail, preferred_group)
             show = messagebox.showwarning if detail else messagebox.showinfo
             show("操作結果", summary + "\n" + detail, parent=self.root)
 
         self.background(f"{verb}と状態の確認を行っています…",
                         lambda: self.cli_factory().change(targets, keepers, vaults, restore),
-                        finish, lambda: self.invalidate("ライブの状態を再読込してください。"))
+                        finish, lambda: self.status.set("処理に失敗しました。一覧はそのままです。ライブ状態を再読込して確認してください。"))
+
+    def merge_dialog(self):
+        selected = self.selected()
+        group = self.current_group()
+        if len(selected) != 1 or not group:
+            return
+        keeper = selected[0]
+        members = self.groups.get(group, [])
+        sources = [item for item in members if item.key != keeper.key]
+        candidates = []
+        for source in sources:
+            for url in source.urls:
+                if url not in keeper.urls and url not in [entry[0] for entry in candidates]:
+                    candidates.append((url, source.title))
+        if not candidates:
+            messagebox.showinfo("URLを統合", "統合できる追加 URL がありません。", parent=self.root)
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("残す項目にURLを統合")
+        dialog.geometry("900x490")
+        dialog.transient(self.root)
+        panel = ttk.Frame(dialog, padding=16)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text=f"残す項目: {keeper.title}  /  {keeper.origin}", wraplength=850).pack(anchor="w")
+        ttk.Label(panel, text="追加する URL を選んでください。URL は保管庫に保存されるため、この画面内だけに表示します。",
+                  wraplength=850).pack(anchor="w", pady=(6, 10))
+        canvas = tk.Canvas(panel, highlightthickness=0)
+        scroll = ttk.Scrollbar(panel, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        inner.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        choices = []
+        for url, source_title in candidates:
+            chosen = tk.BooleanVar(value=True)
+            ttk.Checkbutton(inner, text=f"{source_title}: {url}", variable=chosen).pack(anchor="w", fill="x", pady=2)
+            choices.append((url, chosen))
+        bar = ttk.Frame(panel)
+        bar.pack(side="bottom", fill="x", pady=(10, 0))
+        self.button(bar, "戻る", dialog.destroy)
+
+        def apply_merge():
+            chosen_urls = [url for url, flag in choices if flag.get()]
+            if not chosen_urls:
+                messagebox.showwarning("URLを選択", "追加する URL を少なくとも1つ選んでください。", parent=dialog)
+                return
+            if not messagebox.askyesno("URL統合の確認",
+                                       f"選んだ {len(chosen_urls)} 件の URL を「{keeper.title}」へ追加します。\n\nCLI の仕様上、選んだ URL は更新中にこの PC 上の CLI プロセスへ引数として渡されます。URL のパスやクエリに一時トークンなどが含まれていないか確認してください。\n\n続行しますか？",
+                                       parent=dialog):
+                return
+            dialog.destroy()
+            preferred_group = group
+            def finished(result):
+                updated, detail = result
+                if updated:
+                    items = [updated if item.key == keeper.key else item for item in self.all_items]
+                    self.refresh_after_action(items, f"URL統合: {detail}", preferred_group)
+                else:
+                    self.status.set(detail + " 一覧はそのままです。")
+                show = messagebox.showinfo if updated and "エラー" not in detail else messagebox.showwarning
+                show("URL統合", detail, parent=self.root)
+
+            self.background("URLを統合して保存状態を確認しています…",
+                            lambda: self.cli_factory().merge_urls(keeper, sources, self.vaults, chosen_urls),
+                            finished,
+                            lambda: self.status.set("URL統合に失敗しました。一覧はそのままです。再読込して確認してください。"))
+
+        self.button(bar, "選んだURLを統合…", apply_merge)
+        dialog.grab_set()
 
     def move_dialog(self):
         item = self.selected()[0]
+        preferred_group = self.current_group()
         vaults = self.vaults.copy()
         dialog = tk.Toplevel(self.root)
         dialog.title("残す項目の移動先")
@@ -509,12 +608,21 @@ class App:
             dialog.destroy()
 
             def finished(result):
-                self.invalidate(result + " ライブ読込で整理を続けられます。")
-                messagebox.showinfo("操作結果", result, parent=self.root)
+                if result.item is not None:
+                    items = [entry for entry in self.all_items if entry.key != item.key]
+                    items.append(result.item)
+                    choice = self.choices.pop(item.key, None)
+                    if choice:
+                        self.choices[result.item.key] = choice
+                    self.refresh_after_action(items, result.message, preferred_group)
+                else:
+                    self.status.set(result.message + " 一覧はそのままです。")
+                show = messagebox.showinfo if result.verified else messagebox.showwarning
+                show("操作結果", result.message, parent=self.root)
 
             self.background("残す項目を移動して状態を確認しています…",
                             lambda: self.cli_factory().move_kept(item, vaults, destination, folder, name),
-                            finished, lambda: self.invalidate("ライブの状態を再読込してください。"))
+                            finished, lambda: self.status.set("移動に失敗しました。一覧はそのままです。再読込して確認してください。"))
 
         action = self.button(panel, "移動を確認…", run_move)
 

@@ -7,14 +7,22 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from duplicates import Item, hosts_from, passkey_status
+from duplicates import Item, hosts_from, passkey_status, urls_from
 from diagnostic_log import event as log_event
 
 
 class LiveError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class MoveResult:
+    item: Item | None
+    verified: bool
+    message: str
 
 
 def records(payload, field):
@@ -58,7 +66,8 @@ def login_item(raw, share, name):
                 first_text(login, "username", "item_username", "itemUsername").strip(),
                 hosts_from(login.get("urls", login.get("url")) or []), name, version,
                 passkey_status(login.get("passkeys", login.get("pass_keys"))),
-                first_text(raw, "folder_id"))
+                first_text(raw, "folder_id"),
+                urls=urls_from(login.get("urls", login.get("url")) or []))
 
 
 class PassCLI:
@@ -96,7 +105,8 @@ class PassCLI:
         command = (" ".join(args[:2]) if len(args) >= 2 and
                    (args[0], args[1]) in {
                        ("vault", "list"), ("folder", "list"), ("item", "list"),
-                       ("item", "trash"), ("item", "untrash"), ("item", "move")
+                       ("item", "trash"), ("item", "untrash"), ("item", "move"),
+                       ("item", "update")
                    } else "other")
         stage = f"capability:{command}" if len(args) > 2 and args[2] == "--help" else command
         started = time.monotonic()
@@ -223,6 +233,14 @@ class PassCLI:
         return all(flag in help_text for flag in
                    (b"--from-share-id", b"--to-share-id", b"--to-folder-id", b"--to-share-root"))
 
+    def supports_update(self):
+        self.progress("CLI の URL 更新機能を確認しています…")
+        try:
+            help_text = self.run("item", "update", "--help")
+        except LiveError:
+            return False
+        return all(flag in help_text for flag in (b"--share-id", b"--item-id", b"--field"))
+
     def folders(self, share):
         rows = records(self.json("folder", "list", f"--share-id={share}"), "folders")
         names = {}
@@ -256,7 +274,7 @@ class PassCLI:
         if current.get(item.key) != item:
             raise LiveError("項目が変更されました。再読込してください。")
         if destination == source and folder == item.folder:
-            return "既に指定の場所にあります。"
+            return MoveResult(item, True, "既に指定の場所にあります。")
 
         def move(target, *args):
             output = self.run("item", "move", f"--from-share-id={target.key[0]}",
@@ -273,8 +291,8 @@ class PassCLI:
                 updated = self.listing(relevant, "active")
                 found = updated.get(key)
                 if (found and found.folder == expected_folder and
-                        (found.title, found.email, found.username, found.hosts, found.passkeys) ==
-                        (item.title, item.email, item.username, item.hosts, item.passkeys) and
+                        (found.title, found.email, found.username, found.hosts, found.passkeys, found.urls) ==
+                        (item.title, item.email, item.username, item.hosts, item.passkeys, item.urls) and
                         (previous is None or previous not in updated)):
                     return found
             raise LiveError("移動先を確認できません。")
@@ -286,7 +304,8 @@ class PassCLI:
                     raise LiveError("移動先の項目 ID が既に存在します。")
                 item = check_move((destination, new_id), "", item.key)
         except LiveError:
-            return "保管庫間の移動結果が未確認です。再読込して移動元と移動先を確認してください。"
+            return MoveResult(None, False,
+                              "保管庫間の移動結果が未確認です。再読込して移動元と移動先を確認してください。")
         if item.folder != folder:
             try:
                 if self.folders(destination).get(folder) != folder_name:
@@ -294,11 +313,47 @@ class PassCLI:
                 destination_args = (f"--to-folder-id={folder}",) if folder else ("--to-share-root",)
                 if move(item, *destination_args) != item.key[1]:
                     raise LiveError("移動後の項目 ID が一致しません。")
-                check_move(item.key, folder)
+                item = check_move(item.key, folder)
             except LiveError:
                 location = f"保管庫「{vaults[destination]}」への移動は確認済みです。" if source != destination else ""
-                return location + "フォルダへの移動結果が未確認です。再読込して確認してください。"
-        return f"移動を確認しました。{vaults[destination]} / {folder_name}"
+                return MoveResult(item if source != destination else None, False,
+                                  location + "フォルダへの移動結果が未確認です。再読込して確認してください。")
+        return MoveResult(item, True, f"移動を確認しました。{vaults[destination]} / {folder_name}")
+
+    def merge_urls(self, keeper, sources, vaults, selected_urls=None):
+        """Merge reviewed duplicate URLs into one kept login and verify the saved field."""
+        if not self.supports_update():
+            raise LiveError("この CLI ではログイン項目の URL 更新を利用できません。")
+        if self.vaults() != vaults:
+            raise LiveError("保管庫の一覧が変わりました。再読込してください。")
+        relevant = {key: vaults[key] for key in {keeper.key[0], *(i.key[0] for i in sources)}}
+        current = self.listing(relevant, "active")
+        if current.get(keeper.key) != keeper or any(current.get(i.key) != i for i in sources):
+            raise LiveError("項目が変更されました。再読込して確認してください。")
+        available = tuple(dict.fromkeys(url for item in sources for url in item.urls))
+        requested = available if selected_urls is None else tuple(dict.fromkeys(selected_urls))
+        if any(url not in available for url in requested):
+            raise LiveError("選んだ URL を元の項目で確認できません。再読込してください。")
+        combined = tuple(dict.fromkeys((*keeper.urls, *requested)))
+        if any("," in url for url in combined):
+            raise LiveError("URL にカンマが含まれるため、CLI の形式では安全に統合できません。")
+        if not combined:
+            raise LiveError("統合できる URL がありません。")
+        if combined == keeper.urls:
+            return keeper, "既にすべての URL が残す項目に登録されています。"
+        failure = False
+        try:
+            self.run("item", "update", f"--share-id={keeper.key[0]}",
+                     f"--item-id={keeper.key[1]}", "--field", f"urls={', '.join(combined)}",
+                     reason="Merge reviewed login URLs into the selected keeper")
+        except LiveError:
+            failure = True
+        for pause in (0, 0.4, 1.0):
+            time.sleep(pause)
+            found = self.listing({keeper.key[0]: vaults[keeper.key[0]]}, "active").get(keeper.key)
+            if found and found.urls == combined:
+                return found, "CLI はエラーを返しましたが、URL の保存を確認しました。" if failure else "URL の保存を確認しました。"
+        return None, "URL の保存を確認できません。Proton Pass で状態を確認してください。"
 
 
     def change(self, targets, keepers, vaults, restore=False):

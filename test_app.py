@@ -13,10 +13,11 @@ from pass_live import LiveError, PassCLI, locate_pass_cli
 
 
 def item(item_id, share="vault-1", folder=None, passkeys=None):
+    url = "https://mail.google.com/login" if item_id == "keep" else "https://accounts.google.com/signin"
     return {
         "id": item_id, "share_id": share, "folder_id": folder, "modify_time": "2026-01-01",
         "content": {"title": item_id, "content": {"Login": {
-            "email": "crew@example.invalid", "urls": ["https://mail.google.com"],
+            "email": "crew@example.invalid", "urls": [url],
             "username": item_id, "password": "synthetic-only", "passkeys": passkeys,
         }}},
     }
@@ -35,7 +36,7 @@ class FakeCLI(PassCLI):
     def run(self, *args, reason=""):
         self.commands.append(args)
         if "--help" in args:
-            return b"--share-id --item-id --show-secrets --from-share-id --to-share-id --to-folder-id --to-share-root"
+            return b"--share-id --item-id --show-secrets --from-share-id --to-share-id --to-folder-id --to-share-root --field"
         if args[:2] == ("vault", "list"):
             result = {"vaults": [{"share_id": "vault-1", "name": "Personal"},
                                  {"share_id": "vault-2", "name": "Team"}]}
@@ -70,6 +71,14 @@ class FakeCLI(PassCLI):
                     raise LiveError("synthetic folder failure")
                 record["folder_id"] = folder
             return key.encode()
+        elif args[:2] == ("item", "update"):
+            share = self.option(args, "--share-id")
+            key = self.option(args, "--item-id")
+            field_index = args.index("--field")
+            urls = args[field_index + 1].split("=", 1)[1].split(", ")
+            record = self.active[share][key]
+            record["content"]["content"]["Login"]["urls"] = urls
+            return b"Item updated successfully"
         else:
             raise AssertionError(args)
         return json.dumps(result).encode()
@@ -229,12 +238,24 @@ class LiveTests(unittest.TestCase):
     def test_cross_vault_folder_and_partial_failure(self):
         self.cli.fail_folder_move = True
         result = self.cli.move_kept(self.keep, self.vaults, "vault-2", "folder", "Logins")
-        self.assertIn("保管庫「Team」への移動は確認済み", result)
+        self.assertFalse(result.verified)
+        self.assertIn("保管庫「Team」への移動は確認済み", result.message)
         self.assertNotIn("keep", self.cli.active["vault-1"])
         self.cli.fail_folder_move = False
         current = self.cli.listing(self.vaults, "active")["vault-2", "new-id"]
-        self.assertIn("移動を確認", self.cli.move_kept(current, self.vaults, "vault-2", "folder", "Logins"))
+        result = self.cli.move_kept(current, self.vaults, "vault-2", "folder", "Logins")
+        self.assertTrue(result.verified)
+        self.assertIn("移動を確認", result.message)
         self.assertEqual(self.cli.active["vault-2"]["new-id"]["folder_id"], "folder")
+
+    def test_merge_urls_is_verified_and_keeps_password_data_local(self):
+        merged, message = self.cli.merge_urls(self.keep, [self.remove], self.vaults)
+        self.assertEqual(merged.urls, ("https://mail.google.com/login", "https://accounts.google.com/signin"))
+        self.assertIn("確認", message)
+        self.assertNotIn("synthetic-only", repr(merged))
+        command = next(command for command in self.cli.commands
+                       if command[:2] == ("item", "update") and "--help" not in command)
+        self.assertIn("urls=https://mail.google.com/login, https://accounts.google.com/signin", command)
 
     def test_cli_discovery_in_standard_windows_install_folder(self):
         for folder in ("ProtonPass", "Proton Pass CLI"):
@@ -248,12 +269,35 @@ class LiveTests(unittest.TestCase):
 
 
 class GuiTests(unittest.TestCase):
+    def test_live_refresh_keeps_remaining_duplicate_group_visible(self):
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            app = App(root)
+            items = read_export(Path(__file__).with_name("sample.csv"))
+            app.install("live", items)
+            while app.busy:
+                root.update()
+            app.choices[items[0].key] = "keep"
+            google = ("google.com", "crew@example.invalid")
+            updated = [entry for entry in items if entry not in app.groups[google]] + [
+                app.groups[google][0]]
+            app.refresh_after_action(updated, "合成テスト", ("amazon.co.jp", "wallet@example.invalid"))
+            while app.busy:
+                root.update()
+            self.assertEqual(app.mode, "live")
+            self.assertEqual(len(app.groups), 1)
+            self.assertEqual(app.current_group(), ("amazon.co.jp", "wallet@example.invalid"))
+            self.assertEqual(len(app.all_items), len(updated))
+        finally:
+            root.destroy()
+
     def test_select_keep_remove_passkeys_and_confirm_preview(self):
         root = tk.Tk()
         try:
             root.withdraw()
             app = App(root)
-            self.assertIn("v1.0.9", root.title())
+            self.assertIn("v1.1.0", root.title())
             app.install("offline", read_export(Path(__file__).with_name("sample.csv")))
             index = app.group_keys.index(("google.com", "crew@example.invalid"))
             app.group_list.selection_clear(0, "end")

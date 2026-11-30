@@ -9819,6 +9819,24 @@ def hosts_from(value):
     return tuple(sorted({host for url in value if isinstance(url, str) and (host := hostname(url))}))
 
 
+def urls_from(value):
+    """Return exact URL strings in source order, without exposing them to logs."""
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            decoded = json.loads(text)
+            if isinstance(decoded, list):
+                value = decoded
+            else:
+                value = [text]
+        except ValueError:
+            value = re.split(r"[\r\n]+|[,;]\s*(?=https?://)|\s+(?=https?://)", text)
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(dict.fromkeys(url.strip() for url in value
+                               if isinstance(url, str) and url.strip()))
+
+
 @dataclass(frozen=True)
 class Item:
     key: tuple[str, str]
@@ -9830,6 +9848,7 @@ class Item:
     version: str = ""
     passkeys: str = "不明"
     folder: str = ""
+    urls: tuple[str, ...] = ()
 
     def accounts(self):
         values = {self.email, self.username} - {""}
@@ -9871,7 +9890,8 @@ def read_csv(path):
                 continue
             email = next((row[i].strip() for i in emails if row[i].strip()), "")
             user = next((row[i].strip() for i in users if row[i].strip()), "")
-            hosts = tuple(sorted({host for i in urls for host in hosts_from(row[i])}))
+            exact_urls = tuple(dict.fromkeys(url for i in urls for url in urls_from(row[i])))
+            hosts = tuple(sorted({host for url in exact_urls for host in hosts_from(url)}))
             flag = cell("has_passkey", "has_passkeys", "passkey_count").lower()
             status = "不明"
             if flag in ("yes", "true") or (flag.isascii() and flag.isdecimal() and flag.lstrip("0")):
@@ -9879,7 +9899,8 @@ def read_csv(path):
             elif flag in ("no", "false") or (flag and set(flag) == {"0"}):
                 status = "なし"
             items.append(Item(("csv", str(line)), cell("name", "title", "item_name"),
-                              email, user, hosts, f"CSV {line} 行", passkeys=status))
+                              email, user, hosts, f"CSV {line} 行", passkeys=status,
+                              urls=exact_urls))
 
 
 def passkey_status(values):
@@ -9917,7 +9938,8 @@ def read_export(path):
                               (login.get("itemEmail") or "").strip(),
                               (login.get("itemUsername") or "").strip(),
                               hosts_from(login.get("urls") or []), vault.get("name", ""),
-                              passkeys=passkey_status(login.get("passkeys"))))
+                              passkeys=passkey_status(login.get("passkeys")),
+                              urls=urls_from(login.get("urls") or [])))
     return items
 
 
@@ -9965,5 +9987,4 @@ def export_report(path, groups, choices):
                 writer.writerow([safe(site), safe(account), len(members),
                                  item.key[1] if item.key[0] == "csv" else "",
                                  safe(item.title), safe(" | ".join(item.hosts)), item.passkeys, choice])
-
 
