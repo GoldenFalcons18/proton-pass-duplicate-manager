@@ -5,10 +5,12 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 from duplicates import Item, hosts_from, passkey_status
+from diagnostic_log import event as log_event
 
 
 class LiveError(Exception):
@@ -67,8 +69,38 @@ class PassCLI:
         self.full_list_flag = None
         self.progress = lambda message: None
         self.cancel_event = None
+        self.current_process = None
+        self.process_lock = threading.Lock()
+
+    def cancel(self):
+        if self.cancel_event:
+            self.cancel_event.set()
+        with self.process_lock:
+            process = self.current_process
+            if process and process.poll() is None:
+                try:
+                    if os.name == "nt":
+                        subprocess.Popen(
+                            ["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                    process.kill()
+                    log_event("cli_process_killed", stage="live-load")
+                except OSError as exc:
+                    log_event("cli_kill_failed", stage="live-load",
+                              exception_type=type(exc).__name__)
 
     def run(self, *args, reason="Review duplicate login metadata"):
+        command = (" ".join(args[:2]) if len(args) >= 2 and
+                   (args[0], args[1]) in {
+                       ("vault", "list"), ("folder", "list"), ("item", "list"),
+                       ("item", "trash"), ("item", "untrash"), ("item", "move")
+                   } else "other")
+        stage = f"capability:{command}" if len(args) > 2 and args[2] == "--help" else command
+        started = time.monotonic()
+        log_event("cli_start", stage=stage)
         env = dict(os.environ)
         env.pop("PROTON_PASS_PERSONAL_ACCESS_TOKEN", None)
         env.update(PASS_LOG_LEVEL="off", PROTON_PASS_DISABLE_TELEMETRY="1",
@@ -81,37 +113,55 @@ class PassCLI:
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            with self.process_lock:
+                self.current_process = process
             started = time.monotonic()
             while True:
                 if self.cancel_event and self.cancel_event.is_set():
-                    process.terminate()
+                    if process.poll() is None:
+                        process.kill()
                     try:
                         process.communicate(timeout=2)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.communicate()
+                    log_event("cli_cancelled", stage=stage,
+                              duration_ms=int((time.monotonic() - started) * 1000))
                     raise LiveError("読み込みを中止しました。")
                 try:
                     stdout, _ = process.communicate(timeout=0.25)
                     break
                 except subprocess.TimeoutExpired:
                     if time.monotonic() - started >= 45:
-                        process.terminate()
+                        if process.poll() is None:
+                            process.kill()
                         try:
                             process.communicate(timeout=2)
                         except subprocess.TimeoutExpired:
                             process.kill()
                             process.communicate()
-                        raise LiveError("CLI が45秒以内に応答しませんでした。保管庫が大きい場合は時間をおいて再試行してください。")
+                        log_event("cli_timeout", stage=stage,
+                                  duration_ms=int((time.monotonic() - started) * 1000))
+                        raise LiveError("CLI が45秒以内に応答しませんでした。診断ログを保存してください。")
         except (OSError, subprocess.SubprocessError):
+            log_event("cli_start_failed", stage=stage,
+                      duration_ms=int((time.monotonic() - started) * 1000),
+                      exception_type="process-error")
             raise LiveError("CLI を起動できません。ローカルの CLI と接続を確認してください。") from None
+        finally:
+            with self.process_lock:
+                self.current_process = None
         class Result:
             pass
         result = Result()
         result.returncode = process.returncode
         result.stdout = stdout
         if result.returncode:
+            log_event("cli_failed", stage=stage, duration_ms=int((time.monotonic() - started) * 1000),
+                      return_code=result.returncode)
             raise LiveError("CLI が処理を拒否しました。ログイン状態・権限・CLI の版を確認してください。")
+        log_event("cli_completed", stage=stage,
+                  duration_ms=int((time.monotonic() - started) * 1000), return_code=0)
         return result.stdout
 
     def json(self, *args):
@@ -155,6 +205,7 @@ class PassCLI:
 
     def supports_writes(self):
         for command in ("trash", "untrash"):
+            self.progress(f"CLI の {command} 機能を確認しています…")
             try:
                 help_text = self.run("item", command, "--help")
             except LiveError:
@@ -164,6 +215,7 @@ class PassCLI:
         return True
 
     def supports_move(self):
+        self.progress("CLI の保管庫・フォルダ移動機能を確認しています…")
         try:
             help_text = self.run("item", "move", "--help")
         except LiveError:

@@ -1,4 +1,5 @@
 import queue
+import shutil
 import threading
 import time
 import tkinter as tk
@@ -7,9 +8,10 @@ from tkinter import filedialog, messagebox, ttk
 
 from duplicates import export_report, groups_for, plan, read_export
 from pass_live import LiveError, PassCLI
+from diagnostic_log import LOG_PATH, event as log_event
 
 HERE = Path(__file__).resolve().parent
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)
@@ -31,6 +33,7 @@ class App:
         self.busy = False
         self.cancel_event = None
         self.cancellable = False
+        self.active_cli = None
         self.results = queue.Queue()
         root.title(f"Proton Pass 重複整理 v{APP_VERSION}")
         root.geometry("1210x680")
@@ -57,6 +60,8 @@ class App:
         self.live_button = self.button(toolbar, "ライブ読込", self.load_live)
         self.trash_button = self.button(toolbar, "ライブのゴミ箱", self.load_trash)
         self.cancel_button = self.button(toolbar, "読込を中止", self.cancel_current)
+        self.log_button = self.button(toolbar, "診断ログを保存", self.save_diagnostic_log)
+        log_event("app_started", stage="application", version=APP_VERSION)
 
         pane = ttk.Panedwindow(outer, orient="horizontal")
         pane.pack(fill="both", expand=True)
@@ -144,10 +149,28 @@ class App:
     def cancel_current(self):
         if self.cancel_event and self.cancellable:
             self.cancel_event.set()
+            log_event("cancel_requested", stage="live-load")
+            if self.active_cli:
+                self.active_cli.cancel()
             self.status.set("CLI の読み込みを中止しています…")
             self.update_buttons()
 
-    def background(self, message, job, finished, failed=None, cancellable=False):
+    def save_diagnostic_log(self):
+        destination = filedialog.asksaveasfilename(
+            parent=self.root, title="診断ログを保存", defaultextension=".log",
+            initialfile="ProtonPassDuplicateManager-diagnostic.log",
+            filetypes=[("診断ログ", "*.log"), ("テキスト", "*.txt")])
+        if not destination:
+            return
+        try:
+            if not LOG_PATH.is_file():
+                log_event("log_export_requested", stage="diagnostic-log")
+            shutil.copyfile(LOG_PATH, destination)
+            messagebox.showinfo("診断ログ", "診断ログを保存しました。", parent=self.root)
+        except OSError:
+            messagebox.showerror("診断ログ", "ログを保存できませんでした。保存先を確認してください。", parent=self.root)
+
+    def background(self, message, job, finished, failed=None, cancellable=False, stage="background"):
         self.busy = True
         self.cancel_event = threading.Event()
         self.cancellable = cancellable
@@ -156,6 +179,7 @@ class App:
         last_elapsed = [-1]
         self.status.set(message)
         self.update_buttons()
+        log_event("operation_started", stage=stage)
 
         def report(message):
             self.results.put(("progress", message, None))
@@ -163,11 +187,16 @@ class App:
         def worker():
             try:
                 value = job(report) if cancellable else job()
+                log_event("operation_completed", stage=stage, result="ok")
                 self.results.put(("result", True, value))
             except (LiveError, ValueError) as exc:
+                log_event("operation_failed", stage=stage, result="expected-error",
+                          exception_type=type(exc).__name__)
                 self.results.put(("result", False, str(exc) if isinstance(exc, LiveError) else
                                   "入力形式を確認してください。"))
-            except Exception:
+            except Exception as exc:
+                log_event("operation_failed", stage=stage, result="unexpected-error",
+                          exception_type=type(exc).__name__)
                 self.results.put(("result", False, "処理できませんでした。入力と CLI の版を確認してください。"))
 
         def poll():
@@ -191,6 +220,7 @@ class App:
             was_cancelled = self.cancel_event.is_set()
             self.cancel_event = None
             self.cancellable = False
+            self.active_cli = None
             if success:
                 finished(value)
             else:
@@ -219,6 +249,7 @@ class App:
     def load_source(self, state):
         def job(report):
             cli = self.cli_factory()
+            self.active_cli = cli
             cli.cancel_event = self.cancel_event
             cli.progress = report
             report("保管庫一覧を取得しています…")
@@ -233,7 +264,7 @@ class App:
             self.install("live" if state == "active" else "trash", items)
 
         self.background("公式 CLI からログイン項目を読み込んでいます…", job, finish,
-                        cancellable=True)
+                        cancellable=True, stage="live-load" if state == "active" else "trash-load")
 
     def load_live(self):
         self.load_source("active")

@@ -165,6 +165,12 @@ class LiveTests(unittest.TestCase):
             def terminate(self):
                 self.terminated = True
 
+            def poll(self):
+                return -9 if self.terminated else None
+
+            def kill(self):
+                self.terminated = True
+
         process = WaitingProcess()
         cli = PassCLI("mock")
         cli.cancel_event = cancel
@@ -172,6 +178,12 @@ class LiveTests(unittest.TestCase):
             with self.assertRaisesRegex(LiveError, "中止"):
                 cli.run("item", "list")
         self.assertTrue(process.terminated)
+
+    def test_diagnostic_logger_accepts_only_privacy_limited_fields(self):
+        from diagnostic_log import event
+        event("synthetic_event", stage="live-load", duration_ms=12, result="ok")
+        with self.assertRaises(TypeError):
+            event("synthetic_event", token="synthetic-secret")
 
     def setUp(self):
         self.cli = FakeCLI()
@@ -233,7 +245,7 @@ class GuiTests(unittest.TestCase):
         try:
             root.withdraw()
             app = App(root)
-            self.assertIn("v1.0.3", root.title())
+            self.assertIn("v1.0.4", root.title())
             app.install("offline", read_export(Path(__file__).with_name("sample.csv")))
             index = app.group_keys.index(("google.com", "crew@example.invalid"))
             app.group_list.selection_clear(0, "end")
