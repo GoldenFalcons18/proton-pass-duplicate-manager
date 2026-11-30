@@ -32,11 +32,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.0"
+          $tag = "v1.0.1"
           $notes = "Windows 用アプリです。exe をダウンロードして起動してください。`n`nパスキーの有無を表示し、選択したログインを確認後にゴミ箱へ移動できます。残すログインの保管庫やフォルダの変更、ゴミ箱からの復元にも対応します。`n`nソースと日本語の利用手順はリポジトリをご覧ください。"
           $existing = gh release view $tag --json tagName --jq .tagName 2>$null
           if ($LASTEXITCODE -eq 0 -and $existing -eq $tag) {
             gh release upload $tag dist/ProtonPassDuplicateManager.exe --clobber
           } else {
-            gh release create $tag dist/ProtonPassDuplicateManager.exe --title "Proton Pass 重複整理 1.0.0" --notes $notes --latest
+            gh release create $tag dist/ProtonPassDuplicateManager.exe --title "Proton Pass 重複整理 1.0.1" --notes $notes --latest
           }
