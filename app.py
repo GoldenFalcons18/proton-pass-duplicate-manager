@@ -11,7 +11,7 @@ from pass_live import LiveError, PassCLI
 from diagnostic_log import LOG_PATH, event as log_event
 
 HERE = Path(__file__).resolve().parent
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)
@@ -35,6 +35,7 @@ class App:
         self.cancellable = False
         self.active_cli = None
         self.results = queue.Queue()
+        self.render_generation = 0
         root.title(f"Proton Pass 重複整理 v{APP_VERSION}")
         root.geometry("1210x680")
         root.minsize(820, 490)
@@ -222,7 +223,15 @@ class App:
             self.cancellable = False
             self.active_cli = None
             if success:
-                finished(value)
+                try:
+                    finished(value)
+                except Exception as exc:
+                    log_event("ui_result_failed", stage=stage,
+                              exception_type=type(exc).__name__)
+                    self.status.set("読み込み後の画面表示でエラーが発生しました。診断ログを保存してください。")
+                    messagebox.showerror("画面表示エラー",
+                                         "読み込み結果を画面に表示できませんでした。診断ログを保存してください。",
+                                         parent=self.root)
             else:
                 if failed:
                     failed()
@@ -243,8 +252,13 @@ class App:
             self.load_file(Path(file))
 
     def load_file(self, path):
-        self.background("ローカルファイルを読み込んでいます…", lambda: read_export(path),
-                        lambda items: self.install("offline", items))
+        def job():
+            items = read_export(path)
+            groups = groups_for(items)
+            return items, groups
+
+        self.background("ローカルファイルを読み込んでいます…", job,
+                        lambda result: self.install("offline", *result))
 
     def load_source(self, state):
         def job(report):
@@ -257,11 +271,17 @@ class App:
             report("ログイン項目を読み込んでいます…")
             items = cli.listing(vaults, state)
             report("利用できる操作を確認しています…")
-            return vaults, list(items.values()), cli.supports_writes(), cli.supports_move()
+            items = list(items.values())
+            log_event("live_items_received", stage="live-load", item_count=len(items))
+            report("重複候補を集計しています…")
+            groups = groups_for(items) if state == "active" else {}
+            log_event("grouping_completed", stage="live-load", item_count=len(items),
+                      group_count=len(groups))
+            return vaults, items, groups, cli.supports_writes(), cli.supports_move()
 
         def finish(result):
-            self.vaults, items, self.can_write, self.can_move = result
-            self.install("live" if state == "active" else "trash", items)
+            self.vaults, items, groups, self.can_write, self.can_move = result
+            self.install("live" if state == "active" else "trash", items, groups)
 
         self.background("公式 CLI からログイン項目を読み込んでいます…", job, finish,
                         cancellable=True, stage="live-load" if state == "active" else "trash-load")
@@ -272,17 +292,20 @@ class App:
     def load_trash(self):
         self.load_source("trashed")
 
-    def install(self, mode, items):
+    def install(self, mode, items, prepared_groups=None):
+        log_event("ui_render_started", stage=mode, item_count=len(items))
+        started = time.monotonic()
         self.mode = mode
         self.choices = {}
-        self.groups = groups_for(items) if mode in ("offline", "live") else {}
+        self.groups = (prepared_groups if prepared_groups is not None else
+                       groups_for(items) if mode in ("offline", "live") else {})
         self.trash = items if mode == "trash" else []
         self.group_keys = list(self.groups)
+        self.render_generation += 1
+        generation = self.render_generation
         self.group_list.delete(0, "end")
-        for site, account in self.group_keys:
-            self.group_list.insert("end", f"{site}  ({len(self.groups[site, account])})  {account}")
-        if self.group_keys:
-            self.group_list.selection_set(0)
+        self.table.delete(*self.table.get_children())
+        self.caption.set("画面に一覧を反映しています…")
         if mode == "trash":
             state = "復元できます" if self.can_write else "CLI で復元を確認できません"
             self.status.set(f"ライブのゴミ箱  ·  ログイン {len(items)} 件  ·  {state}")
@@ -290,12 +313,35 @@ class App:
             suffix = "  ·  CLI のゴミ箱操作は利用不可" if mode == "live" and not self.can_write else ""
             self.status.set(f"{'ライブ' if mode == 'live' else 'オフライン'}  ·  "
                             f"ログイン {len(items)} 件  ·  重複候補 {len(self.groups)} 組{suffix}")
+        log_event("ui_render_state_ready", stage=mode, duration_ms=int((time.monotonic() - started) * 1000),
+                  item_count=len(items), group_count=len(self.group_keys))
+        self.busy = True
+        self.update_buttons()
+        self._insert_group_chunk(generation, 0)
+
+    def _insert_group_chunk(self, generation, offset):
+        if generation != self.render_generation:
+            return
+        stop = min(offset + 300, len(self.group_keys))
+        for site, account in self.group_keys[offset:stop]:
+            self.group_list.insert("end", f"{site}  ({len(self.groups[site, account])})  {account}")
+        if stop < len(self.group_keys):
+            self.status.set(f"重複候補を表示しています… {stop}/{len(self.group_keys)}")
+            self.root.after(1, lambda: self._insert_group_chunk(generation, stop))
+            return
+        if self.group_keys:
+            self.group_list.selection_set(0)
+        self.busy = False
         self.render_items()
+        log_event("ui_render_completed", stage=self.mode, group_count=len(self.group_keys))
+        self.update_buttons()
 
     def labels(self):
         return {"keep": "残す", "remove": "ゴミ箱候補" if self.mode == "live" else "除外候補"}
 
     def render_items(self):
+        self.render_generation += 1
+        generation = self.render_generation
         selected_group = self.group_list.curselection()
         group = self.group_keys[selected_group[0]] if selected_group else None
         self.visible = self.trash if self.mode == "trash" else self.groups.get(group, [])
@@ -307,10 +353,21 @@ class App:
             self.caption.set("登録可能ドメインとアカウントで比較")
         self.table.delete(*self.table.get_children())
         labels = self.labels()
-        for index, item in enumerate(self.visible):
-            choice = self.choices.get(item.key, "")
-            self.table.insert("", "end", iid=str(index), tags=(choice,),
-                              values=self.row(item, labels.get(choice, "保留" if group else "ゴミ箱")))
+        visible = self.visible
+        def insert_chunk(offset=0):
+            if generation != self.render_generation:
+                return
+            stop = min(offset + 200, len(visible))
+            for index in range(offset, stop):
+                item = visible[index]
+                choice = self.choices.get(item.key, "")
+                self.table.insert("", "end", iid=str(index), tags=(choice,),
+                                  values=self.row(item, labels.get(choice, "保留" if group else "ゴミ箱")))
+            if stop < len(visible):
+                self.root.after(1, lambda: insert_chunk(stop))
+            else:
+                self.update_buttons()
+        insert_chunk()
         self.update_buttons()
 
     @staticmethod

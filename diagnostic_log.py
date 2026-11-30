@@ -27,7 +27,7 @@ if not _logger.handlers:
 
 
 def event(name, *, stage=None, duration_ms=None, result=None, return_code=None,
-          exception_type=None, version=None):
+          exception_type=None, version=None, item_count=None, group_count=None):
     """Only write bounded, explicitly selected diagnostic fields."""
     fields = []
     for key, value in (("stage", stage), ("duration_ms", duration_ms),
@@ -35,6 +35,9 @@ def event(name, *, stage=None, duration_ms=None, result=None, return_code=None,
                        ("exception_type", exception_type), ("version", version)):
         if value is not None:
             fields.append(f"{key}={str(value)[:80]}")
+    for key, value in (("item_count", item_count), ("group_count", group_count)):
+        if value is not None and isinstance(value, int) and 0 <= value <= 10_000_000:
+            fields.append(f"{key}={value}")
     try:
         _logger.info("%s%s", str(name)[:80], " " + " ".join(fields) if fields else "")
     except Exception:
