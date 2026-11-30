@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from app import App
 from duplicates import domain, export_report, groups_for, hosts_from, plan, read_export
-from pass_live import LiveError, PassCLI
+from pass_live import LiveError, PassCLI, locate_pass_cli
 
 
 def item(item_id, share="vault-1", folder=None, passkeys=None):
@@ -124,6 +124,12 @@ class OfflineTests(unittest.TestCase):
 
 
 class LiveTests(unittest.TestCase):
+    def test_invalid_id_error_identifies_field_without_echoing_value(self):
+        with self.assertRaisesRegex(LiveError, "保管庫 ID") as raised:
+            from pass_live import checked_id
+            checked_id("", "保管庫 ID")
+        self.assertNotIn("secret", str(raised.exception))
+
     def setUp(self):
         self.cli = FakeCLI()
         self.vaults = self.cli.vaults()
@@ -167,6 +173,16 @@ class LiveTests(unittest.TestCase):
         self.assertIn("移動を確認", self.cli.move_kept(current, self.vaults, "vault-2", "folder", "Logins"))
         self.assertEqual(self.cli.active["vault-2"]["new-id"]["folder_id"], "folder")
 
+    def test_cli_discovery_in_standard_windows_install_folder(self):
+        for folder in ("ProtonPass", "Proton Pass CLI"):
+            with self.subTest(folder=folder):
+                with tempfile.TemporaryDirectory(dir=Path(__file__).parent.parent / "work") as temp:
+                    executable = Path(temp) / "Programs" / folder / "pass-cli.exe"
+                    executable.parent.mkdir(parents=True)
+                    executable.touch()
+                    with patch.dict("os.environ", {"LOCALAPPDATA": temp}), patch("pass_live.shutil.which", return_value=None):
+                        self.assertEqual(locate_pass_cli(), str(executable))
+
 
 class GuiTests(unittest.TestCase):
     def test_select_keep_remove_passkeys_and_confirm_preview(self):
@@ -174,6 +190,7 @@ class GuiTests(unittest.TestCase):
         try:
             root.withdraw()
             app = App(root)
+            self.assertIn("v1.0.1", root.title())
             app.install("offline", read_export(Path(__file__).with_name("sample.csv")))
             index = app.group_keys.index(("google.com", "crew@example.invalid"))
             app.group_list.selection_clear(0, "end")
@@ -200,4 +217,5 @@ class GuiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
