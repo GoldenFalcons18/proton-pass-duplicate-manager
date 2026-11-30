@@ -40,21 +40,29 @@ Invoke-WebRequest -Uri https://proton.me/download/pass-cli/install.ps1 -OutFile 
 ```
 
 この設定は現在の PowerShell を閉じるまで有効です。組織のポリシーで固定されている場合は変更できないことがあります。その場合はインストールスクリプトを実行せず、IT 管理者へ確認してください。[PowerShell 実行ポリシーの説明](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_execution_policies)
-2. 同じ Windows ユーザーの PowerShell で `pass-cli login` を実行し、表示された URL をブラウザで開いて Proton にログインします。ブラウザ認証は 2FA、SSO、セキュリティキーに対応します。
+2. インストーラーが「PATH にありません」と表示しても、インストールは成功しています。PATH の変更は不要です。次のようにインストール先の実行ファイルを直接指定して、ログインできるか確認します。`login` はローカル CLI のセッションを作ります。
+
+```powershell
+$passCli = Join-Path $env:LOCALAPPDATA 'Programs\ProtonPass\pass-cli.exe'
+& $passCli --version
+& $passCli login
+```
+
+ログイン時に表示された URL をブラウザで開いて Proton にログインします。ブラウザ認証は 2FA、SSO、セキュリティキーに対応します。コマンドが見つからない場合は `$passCli` のファイルがあるか確認してください。
 3. PAT を使う場合は対応プランで通常の Personal Access Token を作成し、対象の保管庫と必要な権限を指定します。参照には閲覧権限、書き込みにはその操作が許された権限が必要です。トークンはチャットやコマンド引数に入力せず、ローカル PowerShell で次を実行します。
 
 ```powershell
 $passTokenInput = Read-Host 'Proton Pass personal access token' -AsSecureString
 try {
     $env:PROTON_PASS_PERSONAL_ACCESS_TOKEN = [System.Net.NetworkCredential]::new('', $passTokenInput).Password
-    pass-cli login
+    & (Join-Path $env:LOCALAPPDATA 'Programs\ProtonPass\pass-cli.exe') login
 } finally {
     Remove-Item Env:PROTON_PASS_PERSONAL_ACCESS_TOKEN -ErrorAction SilentlyContinue
     $passTokenInput.Dispose()
 }
 ```
 
-4. アプリを起動し **ライブ読込** を選びます。CLI のローカルセッションで参照できる保管庫が対象です。PAT に単品だけを共有した場合や AI エージェント用トークンは、このアプリのライブ処理の対象外です。終了後は必要に応じてローカルで `pass-cli logout` を実行します。
+4. アプリを起動し **ライブ読込** を選びます。インストール先から CLI が自動検出されます。CLI のローカルセッションで参照できる保管庫が対象です。PAT に単品だけを共有した場合や AI エージェント用トークンは、このアプリのライブ処理の対象外です。終了後は必要に応じて `& $passCli logout` を実行します。
 
 [ローカル認証の仕様](https://protonpass.github.io/pass-cli/commands/login/)  
 [PAT の権限とセッション](https://protonpass.github.io/pass-cli/get-started/configuration/)  
