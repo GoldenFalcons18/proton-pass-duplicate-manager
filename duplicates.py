@@ -14,14 +14,10 @@ HERE = Path(__file__).resolve().parent
 
 @lru_cache(maxsize=1)
 def suffix_rules():
-    with zipfile.ZipFile(HERE / "public_suffix_list.dat") as archive:
-        # Java's archived PSL prefixes each rule with an ICANN/private marker.
-        return {
-            line[1:].decode("utf-8")
-            for name in archive.namelist()
-            for line in archive.read(name).splitlines()
-            if line and line[0] in (0, 1)
-        }
+    # Plain UTF-8 avoids depending on a nested ZIP archive inside a one-file EXE.
+    with (HERE / "public_suffix_list.txt").open(encoding="utf-8") as source:
+        return {line[1:].rstrip("\r\n") for line in source
+                if line and line[0] in "01"}
 
 
 def hostname(value):
@@ -228,4 +224,5 @@ def export_report(path, groups, choices):
                 writer.writerow([safe(site), safe(account), len(members),
                                  item.key[1] if item.key[0] == "csv" else "",
                                  safe(item.title), safe(" | ".join(item.hosts)), item.passkeys, choice])
+
 

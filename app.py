@@ -11,7 +11,7 @@ from pass_live import LiveError, PassCLI
 from diagnostic_log import LOG_PATH, event as log_event
 
 HERE = Path(__file__).resolve().parent
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)

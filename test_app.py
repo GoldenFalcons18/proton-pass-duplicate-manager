@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import App
-from duplicates import domain, export_report, groups_for, hosts_from, plan, read_export
+from duplicates import domain, export_report, groups_for, hosts_from, plan, read_export, suffix_rules
 from pass_live import LiveError, PassCLI, locate_pass_cli
 
 
@@ -87,6 +87,7 @@ class OfflineTests(unittest.TestCase):
     def test_csv_grouping_and_report(self):
         sample = Path(__file__).with_name("sample.csv")
         original = sample.read_bytes()
+        self.assertGreater(len(suffix_rules()), 9000)
         groups = groups_for(read_export(sample))
         self.assertIn(("google.com", "crew@example.invalid"), groups)
         self.assertIn(("amazon.co.jp", "wallet@example.invalid"), groups)
@@ -245,7 +246,7 @@ class GuiTests(unittest.TestCase):
         try:
             root.withdraw()
             app = App(root)
-            self.assertIn("v1.0.5", root.title())
+            self.assertIn("v1.0.6", root.title())
             app.install("offline", read_export(Path(__file__).with_name("sample.csv")))
             index = app.group_keys.index(("google.com", "crew@example.invalid"))
             app.group_list.selection_clear(0, "end")

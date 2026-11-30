@@ -1,6 +1,6 @@
 # Proton Pass 重複整理
 
-最新版: **v1.0.5**（アプリ画面左上とウィンドウタイトルに表示）
+最新版: **v1.0.6**（アプリ画面左上とウィンドウタイトルに表示）
 
 Windows 向けの日本語アプリです。登録可能ドメインとメールアドレスまたはユーザー名が一致するログインをまとめて確認できます。
 
@@ -96,7 +96,7 @@ try {
 
 `py -3 -m unittest -v` で、合成 CSV、合成の ZIP、Windows GUI の操作、模擬 CLI へのゴミ箱移動・復元・保管庫移動・中断時の処理を検証できます。実保管庫を使うテストは行っていません。CLI の対応範囲は起動時の実行ファイルではなく、ライブ読込時に確認します。
 
-同梱の `public_suffix_list.dat` は Java ランタイム同梱版の固定スナップショットです。上流のソースとライセンス情報は `PUBLIC-SUFFIX-LICENSE.md` に記載しています。
+同梱の `public_suffix_list.txt` は Java ランタイム同梱版の固定スナップショットから展開した UTF-8 テキストです。上流のソースとライセンス情報は `PUBLIC-SUFFIX-LICENSE.md` に記載しています。
 
 ## ビルド
 
@@ -104,7 +104,7 @@ Windows 上で Python 3.10 以降を用意し、次を実行します。
 
 ```powershell
 py -3 -m pip install pyinstaller
-py -3 -m PyInstaller --noconfirm --clean --onefile --windowed --name ProtonPassDuplicateManager --add-data "outputs/public_suffix_list.dat;." --add-data "outputs/PUBLIC-SUFFIX-LICENSE.md;." --add-data "outputs/sample.csv;." outputs/app.py
+py -3 -m PyInstaller --noconfirm --clean --onefile --windowed --name ProtonPassDuplicateManager --add-data "public_suffix_list.txt;." --add-data "PUBLIC-SUFFIX-LICENSE.md;." --add-data "sample.csv;." app.py
 ```
 
 `dist\ProtonPassDuplicateManager.exe` が生成されます。
