@@ -96,7 +96,7 @@ try {
 
 `py -3 -m unittest -v` で、合成 CSV、合成の ZIP、Windows GUI の操作、模擬 CLI へのゴミ箱移動・復元・保管庫移動・中断時の処理を検証できます。実保管庫を使うテストは行っていません。CLI の対応範囲は起動時の実行ファイルではなく、ライブ読込時に確認します。
 
-同梱の `public_suffix_list.txt` は Java ランタイム同梱版の固定スナップショットから展開した UTF-8 テキストです。上流のソースとライセンス情報は `PUBLIC-SUFFIX-LICENSE.md` に記載しています。
+`psl_rules.py` には Java ランタイム同梱版の固定スナップショットから作成したドメイン判定ルールを含めています。EXE内にPythonデータとして組み込むため、実行時に別ファイルを探しません。上流のソースとライセンス情報は `PUBLIC-SUFFIX-LICENSE.md` に記載しています。
 
 ## ビルド
 
@@ -104,7 +104,7 @@ Windows 上で Python 3.10 以降を用意し、次を実行します。
 
 ```powershell
 py -3 -m pip install pyinstaller
-py -3 -m PyInstaller --noconfirm --clean --onefile --windowed --name ProtonPassDuplicateManager --add-data "public_suffix_list.txt;." --add-data "PUBLIC-SUFFIX-LICENSE.md;." --add-data "sample.csv;." app.py
+py -3 -m PyInstaller --noconfirm --clean --onefile --windowed --name ProtonPassDuplicateManager --add-data "PUBLIC-SUFFIX-LICENSE.md;." --add-data "sample.csv;." app.py
 ```
 
 `dist\ProtonPassDuplicateManager.exe` が生成されます。

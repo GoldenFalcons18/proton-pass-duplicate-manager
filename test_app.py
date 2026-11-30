@@ -253,7 +253,7 @@ class GuiTests(unittest.TestCase):
         try:
             root.withdraw()
             app = App(root)
-            self.assertIn("v1.0.7", root.title())
+            self.assertIn("v1.0.8", root.title())
             app.install("offline", read_export(Path(__file__).with_name("sample.csv")))
             index = app.group_keys.index(("google.com", "crew@example.invalid"))
             app.group_list.selection_clear(0, "end")

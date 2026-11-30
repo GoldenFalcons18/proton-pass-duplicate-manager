@@ -12,7 +12,7 @@ from diagnostic_log import LOG_PATH, event as log_event
 from app_resources import resource_dir
 
 HERE = resource_dir(__file__)
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)
@@ -275,6 +275,7 @@ class App:
             items = list(items.values())
             log_event("live_items_received", stage="live-load", item_count=len(items))
             report("重複候補を集計しています…")
+            log_event("grouping_started", stage="domain-grouping", item_count=len(items))
             groups = groups_for(items) if state == "active" else {}
             log_event("grouping_completed", stage="live-load", item_count=len(items),
                       group_count=len(groups))

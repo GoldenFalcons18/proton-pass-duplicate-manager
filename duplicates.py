@@ -8,17 +8,14 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
-from app_resources import resource_dir
+from psl_rules import PSL_RULES
 
-HERE = resource_dir(__file__)
 
 
 @lru_cache(maxsize=1)
 def suffix_rules():
-    # Plain UTF-8 avoids depending on a nested ZIP archive inside a one-file EXE.
-    with (HERE / "public_suffix_list.txt").open(encoding="utf-8") as source:
-        return {line[1:].rstrip("\r\n") for line in source
-                if line and line[0] in "01"}
+    # Rules are Python data so live grouping does not depend on EXE data-file paths.
+    return PSL_RULES
 
 
 def hostname(value):
