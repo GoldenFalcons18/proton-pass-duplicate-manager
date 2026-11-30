@@ -26,14 +26,14 @@ def first_text(data, *keys):
     return next((data[key] for key in keys if isinstance(data.get(key), str)), "")
 
 
-def checked_id(value):
+def checked_id(value, label="ID"):
     if not value or value.startswith("-") or any(c.isspace() or ord(c) < 32 for c in value):
-        raise LiveError("CLI の識別子を確認できません。")
+        raise LiveError(f"CLI の{label}を確認できません。CLI の一覧出力に必要な ID がないか、形式が異なります。Proton Pass CLI 2.7.1 で再読込し、この表示をサポートに伝えてください。ID の値や保管庫データは送らないでください。")
     return value
 
 
 def login_item(raw, share, name):
-    item_id = checked_id(first_text(raw, "id", "item_id"))
+    item_id = checked_id(first_text(raw, "id", "item_id"), "ログイン項目 ID")
     if raw.get("share_id", share) != share:
         raise LiveError("CLI の保管庫 ID が一致しません。")
     meta = raw.get("content")
@@ -91,7 +91,7 @@ class PassCLI:
     def vaults(self):
         vaults = {}
         for row in records(self.json("vault", "list"), "vaults"):
-            share = checked_id(first_text(row, "share_id"))
+            share = checked_id(first_text(row, "share_id"), "保管庫 ID")
             content = row.get("content")
             name = first_text(row, "name", "vault_name")
             if not name and isinstance(content, dict):
@@ -143,7 +143,7 @@ class PassCLI:
         names = {}
         parents = {}
         for row in rows:
-            key = checked_id(first_text(row, "id", "folder_id"))
+            key = checked_id(first_text(row, "id", "folder_id"), "フォルダ ID")
             content = row.get("content")
             name = first_text(row, "name", "title", "folder_name")
             if not name and isinstance(content, dict):
@@ -178,7 +178,7 @@ class PassCLI:
                               "--item-id", target.key[1], *args,
                               reason="Move a retained login to the user's confirmed destination")
             try:
-                return checked_id(output.decode("utf-8").strip())
+                return checked_id(output.decode("utf-8").strip(), "移動後の項目 ID")
             except UnicodeError:
                 raise LiveError("移動後の項目 ID を読み取れません。") from None
 
