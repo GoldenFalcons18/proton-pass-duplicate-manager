@@ -27,8 +27,9 @@ def first_text(data, *keys):
 
 
 def checked_id(value, label="ID"):
-    if not value or value.startswith("-") or any(c.isspace() or ord(c) < 32 for c in value):
-        raise LiveError(f"CLI の{label}を確認できません。CLI の一覧出力に必要な ID がないか、形式が異なります。Proton Pass CLI 2.7.1 で再読込し、この表示をサポートに伝えてください。ID の値や保管庫データは送らないでください。")
+    if (not isinstance(value, str) or not value or
+            any(c.isspace() or ord(c) < 32 for c in value)):
+        raise LiveError(f"CLI の{label}が空か、空白を含むため確認できません。ID の値や保管庫データは送らず、この表示をサポートに伝えてください。")
     return value
 
 
@@ -107,7 +108,7 @@ class PassCLI:
             self.full_list_flag = ("--show-secrets",) if b"--show-secrets" in help_text else ()
         items = {}
         for share, name in vaults.items():
-            payload = self.json("item", "list", "--share-id", share,
+            payload = self.json("item", "list", f"--share-id={share}",
                                 "--filter-type", "login", "--filter-state", state, *self.full_list_flag)
             for row in records(payload, "items"):
                 item = login_item(row, share, name)
@@ -139,7 +140,7 @@ class PassCLI:
                    (b"--from-share-id", b"--to-share-id", b"--to-folder-id", b"--to-share-root"))
 
     def folders(self, share):
-        rows = records(self.json("folder", "list", "--share-id", share), "folders")
+        rows = records(self.json("folder", "list", f"--share-id={share}"), "folders")
         names = {}
         parents = {}
         for row in rows:
@@ -174,8 +175,8 @@ class PassCLI:
             return "既に指定の場所にあります。"
 
         def move(target, *args):
-            output = self.run("item", "move", "--from-share-id", target.key[0],
-                              "--item-id", target.key[1], *args,
+            output = self.run("item", "move", f"--from-share-id={target.key[0]}",
+                              f"--item-id={target.key[1]}", *args,
                               reason="Move a retained login to the user's confirmed destination")
             try:
                 return checked_id(output.decode("utf-8").strip(), "移動後の項目 ID")
@@ -196,7 +197,7 @@ class PassCLI:
 
         try:
             if destination != source:
-                new_id = move(item, "--to-share-id", destination)
+                new_id = move(item, f"--to-share-id={destination}")
                 if (destination, new_id) in current:
                     raise LiveError("移動先の項目 ID が既に存在します。")
                 item = check_move((destination, new_id), "", item.key)
@@ -206,7 +207,7 @@ class PassCLI:
             try:
                 if self.folders(destination).get(folder) != folder_name:
                     raise LiveError("フォルダが変更されました。")
-                destination_args = ("--to-folder-id", folder) if folder else ("--to-share-root",)
+                destination_args = (f"--to-folder-id={folder}",) if folder else ("--to-share-root",)
                 if move(item, *destination_args) != item.key[1]:
                     raise LiveError("移動後の項目 ID が一致しません。")
                 check_move(item.key, folder)
@@ -235,8 +236,8 @@ class PassCLI:
                     return verified, "項目が変更されました。再読込して確認してください。"
                 failure = False
                 try:
-                    self.run("item", command, "--share-id", target.key[0],
-                             "--item-id", target.key[1], reason=reason)
+                    self.run("item", command, f"--share-id={target.key[0]}",
+                             f"--item-id={target.key[1]}", reason=reason)
                 except LiveError:
                     failure = True
                 for pause in (0, 0.4, 1.0):

@@ -43,21 +43,23 @@ class FakeCLI(PassCLI):
         elif args[:2] == ("item", "list"):
             if "--show-secrets" not in args:
                 raise AssertionError("Current CLI needs explicit full JSON")
-            share = args[args.index("--share-id") + 1]
+            share = self.option(args, "--share-id")
             data = self.trash if "trashed" in args else self.active
             result = {"items": list(data[share].values())}
         elif args[:2] in (("item", "trash"), ("item", "untrash")):
-            share = args[3]
+            share = self.option(args, "--share-id")
             source, dest = (self.active, self.trash) if args[1] == "trash" else (self.trash, self.active)
-            dest[share][args[5]] = source[share].pop(args[5])
+            item_id = self.option(args, "--item-id")
+            dest[share][item_id] = source[share].pop(item_id)
             if self.fail_after_trash:
                 raise LiveError("synthetic failure after commit")
             return b"ok"
         elif args[:2] == ("item", "move"):
-            source, key, flag = args[3], args[5], args[6]
+            source, key = self.option(args, "--from-share-id"), self.option(args, "--item-id")
             record = self.active[source][key]
-            if flag == "--to-share-id":
-                target = args[7]
+            target = self.option(args, "--to-share-id")
+            folder = self.option(args, "--to-folder-id")
+            if target:
                 del self.active[source][key]
                 key = "new-id"
                 record.update(id=key, share_id=target, folder_id=None)
@@ -65,11 +67,20 @@ class FakeCLI(PassCLI):
             else:
                 if self.fail_folder_move:
                     raise LiveError("synthetic folder failure")
-                record["folder_id"] = args[7] if flag == "--to-folder-id" else None
+                record["folder_id"] = folder
             return key.encode()
         else:
             raise AssertionError(args)
         return json.dumps(result).encode()
+
+    @staticmethod
+    def option(args, name):
+        for index, arg in enumerate(args):
+            if arg == name and index + 1 < len(args):
+                return args[index + 1]
+            if arg.startswith(name + "="):
+                return arg.split("=", 1)[1]
+        return None
 
 
 class OfflineTests(unittest.TestCase):
@@ -125,8 +136,9 @@ class OfflineTests(unittest.TestCase):
 
 class LiveTests(unittest.TestCase):
     def test_invalid_id_error_identifies_field_without_echoing_value(self):
+        from pass_live import checked_id
+        self.assertEqual(checked_id("-synthetic-id", "ログイン項目 ID"), "-synthetic-id")
         with self.assertRaisesRegex(LiveError, "保管庫 ID") as raised:
-            from pass_live import checked_id
             checked_id("", "保管庫 ID")
         self.assertNotIn("secret", str(raised.exception))
 

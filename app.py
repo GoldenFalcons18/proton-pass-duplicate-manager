@@ -8,7 +8,7 @@ from duplicates import export_report, groups_for, plan, read_export
 from pass_live import LiveError, PassCLI
 
 HERE = Path(__file__).resolve().parent
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)
