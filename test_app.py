@@ -1,0 +1,203 @@
+import json
+import tempfile
+import tkinter as tk
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from app import App
+from duplicates import domain, export_report, groups_for, hosts_from, plan, read_export
+from pass_live import LiveError, PassCLI
+
+
+def item(item_id, share="vault-1", folder=None, passkeys=None):
+    return {
+        "id": item_id, "share_id": share, "folder_id": folder, "modify_time": "2026-01-01",
+        "content": {"title": item_id, "content": {"Login": {
+            "email": "crew@example.invalid", "urls": ["https://mail.google.com"],
+            "username": item_id, "password": "synthetic-only", "passkeys": passkeys,
+        }}},
+    }
+
+
+class FakeCLI(PassCLI):
+    def __init__(self):
+        super().__init__("mock")
+        self.active = {"vault-1": {"keep": item("keep", passkeys=[{"private": "synthetic"}]),
+                                   "remove": item("remove", passkeys=[])}, "vault-2": {}}
+        self.trash = {"vault-1": {}, "vault-2": {}}
+        self.commands = []
+        self.fail_after_trash = False
+        self.fail_folder_move = False
+
+    def run(self, *args, reason=""):
+        self.commands.append(args)
+        if "--help" in args:
+            return b"--share-id --item-id --show-secrets --from-share-id --to-share-id --to-folder-id --to-share-root"
+        if args[:2] == ("vault", "list"):
+            result = {"vaults": [{"share_id": "vault-1", "name": "Personal"},
+                                 {"share_id": "vault-2", "name": "Team"}]}
+        elif args[:2] == ("folder", "list"):
+            result = [{"id": "folder", "content": {"name": "Logins"}, "parent_folder_id": None}]
+        elif args[:2] == ("item", "list"):
+            if "--show-secrets" not in args:
+                raise AssertionError("Current CLI needs explicit full JSON")
+            share = args[args.index("--share-id") + 1]
+            data = self.trash if "trashed" in args else self.active
+            result = {"items": list(data[share].values())}
+        elif args[:2] in (("item", "trash"), ("item", "untrash")):
+            share = args[3]
+            source, dest = (self.active, self.trash) if args[1] == "trash" else (self.trash, self.active)
+            dest[share][args[5]] = source[share].pop(args[5])
+            if self.fail_after_trash:
+                raise LiveError("synthetic failure after commit")
+            return b"ok"
+        elif args[:2] == ("item", "move"):
+            source, key, flag = args[3], args[5], args[6]
+            record = self.active[source][key]
+            if flag == "--to-share-id":
+                target = args[7]
+                del self.active[source][key]
+                key = "new-id"
+                record.update(id=key, share_id=target, folder_id=None)
+                self.active[target][key] = record
+            else:
+                if self.fail_folder_move:
+                    raise LiveError("synthetic folder failure")
+                record["folder_id"] = args[7] if flag == "--to-folder-id" else None
+            return key.encode()
+        else:
+            raise AssertionError(args)
+        return json.dumps(result).encode()
+
+
+class OfflineTests(unittest.TestCase):
+    def test_csv_grouping_and_report(self):
+        sample = Path(__file__).with_name("sample.csv")
+        original = sample.read_bytes()
+        groups = groups_for(read_export(sample))
+        self.assertIn(("google.com", "crew@example.invalid"), groups)
+        self.assertIn(("amazon.co.jp", "wallet@example.invalid"), groups)
+        self.assertEqual(len(groups), 2)
+        google = groups["google.com", "crew@example.invalid"]
+        self.assertEqual([i.passkeys for i in google], ["あり", "なし"])
+        self.assertEqual(len(google), 2)
+        self.assertEqual(domain("a.service.com.au"), "service.com.au")
+        self.assertEqual(domain("a.service.co.uk"), "service.co.uk")
+        self.assertEqual(domain("a.one.github.io"), "one.github.io")
+        self.assertEqual(domain("x.y.ck"), "x.y.ck")
+        self.assertEqual(domain("x.www.ck"), "www.ck")
+        self.assertEqual(hosts_from("https://abc.google.com/path?q=synthetic-secret"),
+                         ("abc.google.com",))
+        with self.assertRaises(ValueError):
+            plan(groups, {google[1].key: "remove"})
+        choices = {google[0].key: "keep", google[1].key: "remove"}
+        self.assertEqual(plan(groups, choices), ([google[1]], [google[0]]))
+        with tempfile.TemporaryDirectory() as temp:
+            report = Path(temp) / "report.csv"
+            export_report(report, groups, choices)
+            saved = report.read_text(encoding="utf-8-sig")
+            self.assertIn("除外候補", saved)
+            self.assertNotIn("synthetic-1", saved)
+            with self.assertRaises(FileExistsError):
+                export_report(report, groups, choices)
+        self.assertEqual(sample.read_bytes(), original)
+
+    def test_export_zip_passkey_status(self):
+        def record(ordinal, passkeys, state=1):
+            login = {"itemEmail": "crew@example.invalid", "urls": ["https://google.com"],
+                     "password": "must-not-be-retained"}
+            if passkeys is not None:
+                login["passkeys"] = passkeys
+            return {"state": state, "data": {"type": "login", "metadata": {"name": str(ordinal)},
+                                            "content": login}}
+        rows = [record(1, [{"key": "private"}]), record(2, []), record(3, None), record(4, [], 2)]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "sample.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("Proton Pass/data.json",
+                                 json.dumps({"vaults": {"v": {"name": "Test", "items": rows}}}))
+            items = read_export(path)
+        self.assertEqual([i.passkeys for i in items], ["あり", "なし", "不明"])
+        self.assertNotIn("must-not-be-retained", repr(items))
+
+
+class LiveTests(unittest.TestCase):
+    def setUp(self):
+        self.cli = FakeCLI()
+        self.vaults = self.cli.vaults()
+        items = self.cli.listing(self.vaults, "active")
+        self.keep = items["vault-1", "keep"]
+        self.remove = items["vault-1", "remove"]
+
+    def test_explicit_trash_and_recovery(self):
+        self.assertEqual(self.keep.passkeys, "あり")
+        self.assertEqual(self.remove.passkeys, "なし")
+        verified, detail = self.cli.change([self.remove], [self.keep], self.vaults)
+        self.assertEqual((verified, detail), ([self.remove], ""))
+        self.assertIn("keep", self.cli.active["vault-1"])
+        listed = self.cli.listing(self.vaults, "trashed")
+        verified, detail = self.cli.change(list(listed.values()), [], self.vaults, restore=True)
+        self.assertEqual(len(verified), 1)
+        self.assertEqual(detail, "")
+        self.assertFalse(self.cli.trash["vault-1"])
+        self.assertFalse(any("delete" in command for command in self.cli.commands))
+
+    def test_stale_item_and_failed_return_after_commit(self):
+        record = self.cli.active["vault-1"]["keep"]
+        record["modify_time"] = "new revision"
+        verified, message = self.cli.change([self.remove], [self.keep], self.vaults)
+        self.assertFalse(verified)
+        self.assertIn("変更", message)
+        self.assertFalse(self.cli.trash["vault-1"])
+        self.cli.fail_after_trash = True
+        fresh = self.cli.listing(self.vaults, "active")["vault-1", "keep"]
+        verified, message = self.cli.change([self.remove], [fresh], self.vaults)
+        self.assertEqual(verified, [self.remove])
+        self.assertIn("エラー", message)
+
+    def test_cross_vault_folder_and_partial_failure(self):
+        self.cli.fail_folder_move = True
+        result = self.cli.move_kept(self.keep, self.vaults, "vault-2", "folder", "Logins")
+        self.assertIn("保管庫「Team」への移動は確認済み", result)
+        self.assertNotIn("keep", self.cli.active["vault-1"])
+        self.cli.fail_folder_move = False
+        current = self.cli.listing(self.vaults, "active")["vault-2", "new-id"]
+        self.assertIn("移動を確認", self.cli.move_kept(current, self.vaults, "vault-2", "folder", "Logins"))
+        self.assertEqual(self.cli.active["vault-2"]["new-id"]["folder_id"], "folder")
+
+
+class GuiTests(unittest.TestCase):
+    def test_select_keep_remove_passkeys_and_confirm_preview(self):
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            app = App(root)
+            app.install("offline", read_export(Path(__file__).with_name("sample.csv")))
+            index = app.group_keys.index(("google.com", "crew@example.invalid"))
+            app.group_list.selection_clear(0, "end")
+            app.group_list.selection_set(index)
+            app.render_items()
+            self.assertEqual(app.table.set("0", "passkey"), "あり")
+            app.table.selection_set("0")
+            app.update_buttons()
+            app.keep.invoke()
+            app.table.selection_set("1")
+            app.update_buttons()
+            app.remove.invoke()
+            self.assertEqual(app.table.set("1", "selection"), "除外候補")
+            with patch.object(app, "save_report") as saved, patch("app.messagebox.askyesno", return_value=False):
+                app.preview.invoke()
+                dialog = next(child for child in root.winfo_children() if isinstance(child, tk.Toplevel))
+                children = dialog.winfo_children()[0].winfo_children()[-1].winfo_children()
+                children[-1].invoke()
+                saved.assert_not_called()
+            dialog.destroy()
+        finally:
+            root.destroy()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
