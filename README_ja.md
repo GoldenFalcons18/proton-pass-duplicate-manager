@@ -4,8 +4,10 @@ Windows 向けの日本語アプリです。登録可能ドメインとメール
 
 ## 起動
 
-1. Windows 用の **ProtonPassDuplicateManager.exe** を開きます。exe は同梱データを含む単体ファイルです。
+1. Windows 用の **ProtonPassDuplicateManager.exe** を開きます。exe はアプリと必要なデータを含む単体ファイルです。Proton Pass の公式補助プログラムは同梱していません。
 2. **サンプル** を開いて操作を試せます。実データへの接続は発生しません。
+
+Proton Pass から出力した CSV を使う場合、追加インストールなしで重複確認と整理結果の保存ができます。保管庫へのライブ読込・移動・ゴミ箱操作には、別途 Proton 公式の補助プログラム（Proton Pass CLI）のインストールが必要です。これはこのアプリではなく、Proton が配布する連携用ツールです。
 
 ソースから起動する場合は Python 3.10 以降を用意し、**起動.cmd** を開きます。VS Code の PowerShell ではこのフォルダで `py -3 app.py` を実行します。
 
@@ -29,7 +31,15 @@ Proton Pass の **設定 → エクスポート** から出力した CSV、非�
 
 ## ライブ接続
 
-1. [Proton 公式の Windows CLI](https://protonpass.github.io/pass-cli/get-started/installation/) をインストールし、PowerShell で `pass-cli --version` を実行します。
+1. [Proton 公式の Windows インストール手順](https://protonpass.github.io/pass-cli/get-started/installation/) から Proton Pass CLI（ライブ接続に使う公式補助プログラム）をインストールします。Proton Pass のWindowsアプリとは別のものです。通常のインストール手順が実行ポリシーで拒否された場合は、PowerShell を閉じると元に戻る一時設定を使えます。公式のスクリプトを開いて内容を確認してから実行してください。
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+Invoke-WebRequest -Uri https://proton.me/download/pass-cli/install.ps1 -OutFile install.ps1
+.\install.ps1
+```
+
+この設定は現在の PowerShell を閉じるまで有効です。組織のポリシーで固定されている場合は変更できないことがあります。その場合はインストールスクリプトを実行せず、IT 管理者へ確認してください。[PowerShell 実行ポリシーの説明](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_execution_policies)
 2. 同じ Windows ユーザーの PowerShell で `pass-cli login` を実行し、表示された URL をブラウザで開いて Proton にログインします。ブラウザ認証は 2FA、SSO、セキュリティキーに対応します。
 3. PAT を使う場合は対応プランで通常の Personal Access Token を作成し、対象の保管庫と必要な権限を指定します。参照には閲覧権限、書き込みにはその操作が許された権限が必要です。トークンはチャットやコマンド引数に入力せず、ローカル PowerShell で次を実行します。
 
@@ -84,5 +94,6 @@ py -3 -m PyInstaller --noconfirm --clean --onefile --windowed --name ProtonPassD
 ```
 
 `dist\ProtonPassDuplicateManager.exe` が生成されます。
+
 
 
