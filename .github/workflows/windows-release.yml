@@ -1,0 +1,42 @@
+name: Windows exe をビルドして配布
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app.py"
+      - "duplicates.py"
+      - "pass_live.py"
+      - "public_suffix_list.dat"
+      - "PUBLIC-SUFFIX-LICENSE.md"
+      - "sample.csv"
+      - ".github/workflows/windows-release.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: ソースを取得
+        uses: actions/checkout@v4
+      - name: Python を準備
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: PyInstaller をインストール
+        run: python -m pip install pyinstaller
+      - name: exe をビルド
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name ProtonPassDuplicateManager --add-data "public_suffix_list.dat;." --add-data "PUBLIC-SUFFIX-LICENSE.md;." --add-data "sample.csv;." app.py
+      - name: リリースを作成して exe を添付
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "v1.0.0"
+          $notes = "Windows 用アプリです。exe をダウンロードして起動してください。`n`nパスキーの有無を表示し、選択したログインを確認後にゴミ箱へ移動できます。残すログインの保管庫やフォルダの変更、ゴミ箱からの復元にも対応します。`n`nソースと日本語の利用手順はリポジトリをご覧ください。"
+          $existing = gh release view $tag --json tagName --jq .tagName 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existing -eq $tag) {
+            gh release upload $tag dist/ProtonPassDuplicateManager.exe --clobber
+          } else {
+            gh release create $tag dist/ProtonPassDuplicateManager.exe --title "Proton Pass 重複整理 1.0.0" --notes $notes --latest
+          }
