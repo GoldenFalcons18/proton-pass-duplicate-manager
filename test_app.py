@@ -273,9 +273,9 @@ class LiveTests(unittest.TestCase):
 class GuiTests(unittest.TestCase):
     def test_drag_move_is_queued_until_apply(self):
         root = tk.Tk()
+        root.deiconify()
         cli = FakeCLI()
         try:
-            root.withdraw()
             app = App(root, cli_factory=lambda: cli)
             app.vaults = cli.vaults()
             app.can_move = True
@@ -291,9 +291,28 @@ class GuiTests(unittest.TestCase):
                 root.update()
             folder_target = next(target for target in app.destination_targets.values()
                                  if target["folder"] == "folder")
+            folder_iid = next(iid for iid, target in app.destination_targets.items()
+                              if target["folder"] == "folder")
+            app.destination_tree.item(vault_iid, open=True)
+            app.sidebar_tabs.select(app.destinations_tab)
+            root.update_idletasks()
             keeper = next(value for value in items if value.key[1] == "keep")
             app.choices[keeper.key] = "keep"
-            self.assertTrue(app.drop_to_destination([keeper.key], folder_target))
+            source_box = app.table.bbox("0")
+            target_box = app.destination_tree.bbox(folder_iid)
+            self.assertTrue(source_box and target_box)
+            sx, sy = source_box[0] + 12, source_box[1] + source_box[3] // 2
+            dx = app.destination_tree.winfo_rootx() + target_box[0] + 12
+            dy = app.destination_tree.winfo_rooty() + target_box[1] + target_box[3] // 2
+            app.table.event_generate("<ButtonPress-1>", x=sx, y=sy)
+            root.update()
+            app.table.event_generate("<B1-Motion>", x=dx - app.table.winfo_rootx(),
+                                     y=dy - app.table.winfo_rooty(), rootx=dx, rooty=dy, state=256)
+            root.update()
+            app.table.event_generate("<ButtonRelease-1>", x=dx - app.table.winfo_rootx(),
+                                     y=dy - app.table.winfo_rooty(), rootx=dx, rooty=dy)
+            root.update()
+            self.assertEqual(app.pending_moves[keeper.key]["folder"], folder_target["folder"])
             self.assertIsNone(cli.active["vault-1"]["keep"]["folder_id"])
             self.assertFalse(any(command[:2] == ("item", "move") for command in cli.commands))
             app.apply_pending_moves()
