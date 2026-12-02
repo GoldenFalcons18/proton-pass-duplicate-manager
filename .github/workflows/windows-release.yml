@@ -36,11 +36,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.1.0"
+          $tag = "v1.2.0"
           $notes = "Windows 用アプリです。exe をダウンロードして起動してください。`n`nパスキーの有無を表示し、重複ログインの URL を選んで残す項目へ統合できます。選んだログインのゴミ箱移動・復元、残す項目の保管庫やフォルダ変更にも対応します。移動やゴミ箱操作の後も、残りの候補を画面に表示します。`n`nURL 統合は公式 Proton Pass CLI の item update 対応時に限り利用できます。オフライン CSV は書き戻しできません。`n`nソースと日本語の利用手順はリポジトリをご覧ください。"
           $existing = gh release view $tag --json tagName --jq .tagName 2>$null
           if ($LASTEXITCODE -eq 0 -and $existing -eq $tag) {
             gh release upload $tag dist/ProtonPassDuplicateManager.exe --clobber
           } else {
-            gh release create $tag dist/ProtonPassDuplicateManager.exe --title "Proton Pass 重複整理 1.1.0" --notes $notes --latest
+            gh release create $tag dist/ProtonPassDuplicateManager.exe --title "Proton Pass 重複整理 1.2.0" --notes $notes --latest
           }

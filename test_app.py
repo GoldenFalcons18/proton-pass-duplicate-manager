@@ -1,9 +1,11 @@
 import json
 import tempfile
 import tkinter as tk
+import time
 import unittest
 import zipfile
 from pathlib import Path
+from tkinter import ttk
 from unittest.mock import patch
 
 from app import App
@@ -269,6 +271,56 @@ class LiveTests(unittest.TestCase):
 
 
 class GuiTests(unittest.TestCase):
+    def test_drag_move_is_queued_until_apply(self):
+        root = tk.Tk()
+        cli = FakeCLI()
+        try:
+            root.withdraw()
+            app = App(root, cli_factory=lambda: cli)
+            app.vaults = cli.vaults()
+            app.can_move = True
+            items = list(cli.listing(app.vaults, "active").values())
+            app.install("live", items)
+            while app.busy:
+                root.update()
+            app.populate_destination_roots()
+            vault_iid = app.destination_tree.get_children("")[0]
+            app.destination_tree.focus(vault_iid)
+            app.destination_opened()
+            while app.busy:
+                root.update()
+            folder_target = next(target for target in app.destination_targets.values()
+                                 if target["folder"] == "folder")
+            keeper = next(value for value in items if value.key[1] == "keep")
+            app.choices[keeper.key] = "keep"
+            self.assertTrue(app.drop_to_destination([keeper.key], folder_target))
+            self.assertIsNone(cli.active["vault-1"]["keep"]["folder_id"])
+            self.assertFalse(any(command[:2] == ("item", "move") for command in cli.commands))
+            app.apply_pending_moves()
+            dialog = next(child for child in root.winfo_children() if isinstance(child, tk.Toplevel))
+
+            def descendants(widget):
+                yield widget
+                for child in widget.winfo_children():
+                    yield from descendants(child)
+
+            apply_button = next(widget for widget in descendants(dialog)
+                                if isinstance(widget, ttk.Button) and widget.cget("text") == "移動を適用")
+            with patch("app.messagebox.askyesno", return_value=True), \
+                    patch("app.messagebox.showinfo"), patch("app.messagebox.showwarning"):
+                apply_button.invoke()
+                deadline = time.monotonic() + 10
+                while app.busy and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.01)
+                while app.busy:
+                    root.update()
+                self.assertEqual(cli.active["vault-1"]["keep"]["folder_id"], "folder")
+                self.assertFalse(app.pending_moves)
+                self.assertTrue(any(command[:2] == ("item", "move") for command in cli.commands))
+        finally:
+            root.destroy()
+
     def test_live_refresh_keeps_remaining_duplicate_group_visible(self):
         root = tk.Tk()
         try:
@@ -297,7 +349,7 @@ class GuiTests(unittest.TestCase):
         try:
             root.withdraw()
             app = App(root)
-            self.assertIn("v1.1.0", root.title())
+            self.assertIn("v1.2.0", root.title())
             app.install("offline", read_export(Path(__file__).with_name("sample.csv")))
             index = app.group_keys.index(("google.com", "crew@example.invalid"))
             app.group_list.selection_clear(0, "end")

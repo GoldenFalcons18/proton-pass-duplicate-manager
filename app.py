@@ -12,7 +12,7 @@ from diagnostic_log import LOG_PATH, event as log_event
 from app_resources import resource_dir
 
 HERE = resource_dir(__file__)
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
 LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
 WIDTHS = (105, 145, 140, 65, 160, 100, 230)
@@ -28,6 +28,9 @@ class App:
         self.choices = {}
         self.visible = []
         self.trash = []
+        self.pending_moves = {}
+        self.destination_targets = {}
+        self.destination_vault_iids = {}
         self.group_keys = []
         self.vaults = {}
         self.can_write = False
@@ -73,32 +76,59 @@ class App:
         detail = ttk.Frame(pane)
         pane.add(group_panel, weight=1)
         pane.add(detail, weight=5)
-        ttk.Label(group_panel, text="重複候補").pack(anchor="w", pady=(0, 5))
-        sidebar = ttk.Frame(group_panel)
+        sidebar = ttk.Notebook(group_panel)
         sidebar.pack(fill="both", expand=True)
-        self.group_list = tk.Listbox(sidebar, width=28, exportselection=False,
+        groups_tab = ttk.Frame(sidebar, padding=(0, 6, 0, 0))
+        destinations_tab = ttk.Frame(sidebar, padding=(0, 6, 0, 0))
+        self.destinations_tab = destinations_tab
+        sidebar.add(groups_tab, text="重複候補")
+        sidebar.add(destinations_tab, text="移動先")
+        self.sidebar_tabs = sidebar
+        groups_panel = ttk.Frame(groups_tab)
+        groups_panel.pack(fill="both", expand=True)
+        self.group_list = tk.Listbox(groups_panel, width=28, exportselection=False,
                                      font=("Yu Gothic UI", 10), borderwidth=1)
-        scrollbar = ttk.Scrollbar(sidebar, command=self.group_list.yview)
-        self.group_list.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
+        groups_scroll = ttk.Scrollbar(groups_panel, command=self.group_list.yview)
+        self.group_list.configure(yscrollcommand=groups_scroll.set)
+        groups_scroll.pack(side="right", fill="y")
         self.group_list.pack(side="left", fill="both", expand=True)
         self.group_list.bind("<<ListboxSelect>>", lambda _: self.render_items())
+        ttk.Label(destinations_tab, text="残す行をフォルダへドラッグします。\n移動は最後に適用するまで行われません。",
+                  wraplength=220, justify="left").pack(anchor="w", pady=(0, 6))
+        dest_panel = ttk.Frame(destinations_tab)
+        dest_panel.pack(fill="both", expand=True)
+        self.destination_tree = ttk.Treeview(dest_panel, show="tree", selectmode="browse")
+        dest_scroll = ttk.Scrollbar(dest_panel, command=self.destination_tree.yview)
+        self.destination_tree.configure(yscrollcommand=dest_scroll.set)
+        dest_scroll.pack(side="right", fill="y")
+        self.destination_tree.pack(side="left", fill="both", expand=True)
+        self.destination_tree.bind("<<TreeviewOpen>>", self.destination_opened)
+        self.destination_tree.bind("<B1-Motion>", self.destination_drag_over)
+        self.destination_tree.bind("<ButtonRelease-1>", self.destination_drop)
 
         self.caption = tk.StringVar(value="登録可能ドメインとアカウントで比較")
         ttk.Label(detail, textvariable=self.caption, wraplength=760).pack(anchor="w", pady=(0, 5))
         self.table = self.make_table(detail, selectmode="extended")
         self.table.tag_configure("keep", background="#e4f5ee")
         self.table.tag_configure("remove", background="#fde9e5")
+        self.table.tag_configure("move-pending", background="#e9e7ff")
         self.table.bind("<<TreeviewSelect>>", lambda _: self.update_buttons())
+        self.table.bind("<ButtonPress-1>", self.table_drag_start, add="+")
+        self.table.bind("<B1-Motion>", self.table_drag_motion, add="+")
+        self.table.bind("<ButtonRelease-1>", self.table_drag_release, add="+")
+        self.root.bind_all("<B1-Motion>", self.global_drag_motion, add="+")
+        self.root.bind_all("<ButtonRelease-1>", self.global_drag_release, add="+")
         row = ttk.Frame(detail)
         row.pack(fill="x", pady=(8, 0))
         self.keep = self.button(row, "残す", lambda: self.mark("keep"))
         self.remove = self.button(row, "除外候補", lambda: self.mark("remove"))
         self.clear = self.button(row, "保留", lambda: self.mark(""))
-        self.move = self.button(row, "残す項目の移動先…", self.move_dialog)
+        self.move = self.button(row, "移動先を選択…", self.move_dialog)
         self.merge = self.button(row, "URLを統合…", self.merge_dialog)
         self.preview = self.button(row, "プレビュー…", self.preview_plan)
         self.restore = self.button(row, "選んだ項目を復元…", self.preview_restore)
+        self.apply_moves_button = self.button(row, "移動を適用 (0)", self.apply_pending_moves)
+        self.cancel_moves_button = self.button(row, "移動予定を取消", self.clear_pending_moves)
         self.update_buttons()
 
     def button(self, parent, text, command):
@@ -130,6 +160,7 @@ class App:
         selected = self.selected()
         active_view = self.mode in ("offline", "live")
         can_mark = active_view and bool(selected)
+        self.apply_moves_button.configure(text=f"移動を適用 ({len(self.pending_moves)})")
         self.remove.configure(text="ゴミ箱候補" if self.mode == "live" else "除外候補")
         for button, enabled in (
             (self.open_button, True), (self.sample_button, True), (self.live_button, True),
@@ -142,6 +173,8 @@ class App:
              self.group_list.curselection() and len(self.groups.get(
                  self.group_keys[self.group_list.curselection()[0]], [])) > 1),
             (self.restore, self.mode == "trash" and self.can_write and bool(selected)),
+            (self.apply_moves_button, self.mode == "live" and self.can_move and bool(self.pending_moves)),
+            (self.cancel_moves_button, bool(self.pending_moves)),
         ):
             button.configure(state="normal" if enabled and not self.busy else "disabled")
         self.cancel_button.configure(
@@ -152,8 +185,17 @@ class App:
         if self.busy:
             note = "「読込を中止」を押してから閉じてください。" if self.cancellable else "結果が表示されるまでお待ちください。"
             messagebox.showinfo("処理中", note, parent=self.root)
+        elif self.pending_moves and not messagebox.askyesno(
+                "未適用の移動", "移動予定がありますが、適用せずに終了しますか？",
+                parent=self.root):
+            return
         else:
             self.root.destroy()
+
+    def confirm_discard_pending_moves(self):
+        return messagebox.askyesno(
+            "未適用の移動", "読込を切り替えると、現在の移動予定は取り消されます。続けますか？",
+            parent=self.root)
 
     def cancel_current(self):
         if self.cancel_event and self.cancellable:
@@ -260,6 +302,9 @@ class App:
             self.load_file(Path(file))
 
     def load_file(self, path):
+        if self.pending_moves and not self.confirm_discard_pending_moves():
+            return
+
         def job():
             items = read_export(path)
             groups = groups_for(items)
@@ -269,6 +314,9 @@ class App:
                         lambda result: self.install("offline", *result))
 
     def load_source(self, state):
+        if self.pending_moves and not self.confirm_discard_pending_moves():
+            return
+
         def job(report):
             cli = self.cli_factory()
             self.active_cli = cli
@@ -290,6 +338,7 @@ class App:
 
         def finish(result):
             self.vaults, items, groups, self.can_write, self.can_move, self.can_update = result
+            self.populate_destination_roots() if state == "active" else self.clear_destination_roots()
             self.install("live" if state == "active" else "trash", items, groups)
 
         self.background("公式 CLI からログイン項目を読み込んでいます…", job, finish,
@@ -307,10 +356,16 @@ class App:
         self.mode = mode
         if not preserve:
             self.choices = {}
+            self.pending_moves.clear()
         self.all_items = list(items)
         self.groups = (prepared_groups if prepared_groups is not None else
                        groups_for(items) if mode in ("offline", "live") else {})
         self.trash = items if mode == "trash" else []
+        if mode != "live":
+            self.clear_destination_roots()
+            if mode:
+                hint = "CSV / JSON / ZIP の項目はライブ保管庫へ移動できません。" if mode == "offline" else "ゴミ箱から戻す操作は、復元後に行ってください。"
+                self.destination_tree.insert("", "end", text=hint)
         if preserve:
             valid = {item.key for members in self.groups.values() for item in members}
             self.choices = {key: value for key, value in self.choices.items() if key in valid}
@@ -332,6 +387,222 @@ class App:
         self.busy = True
         self.update_buttons()
         self._insert_group_chunk(generation, 0, preferred_group)
+
+    def clear_destination_roots(self):
+        self.destination_tree.delete(*self.destination_tree.get_children())
+        self.destination_targets.clear()
+        self.destination_vault_iids.clear()
+
+    def populate_destination_roots(self):
+        self.clear_destination_roots()
+        if not self.can_move:
+            self.destination_tree.insert("", "end", text="CLIの移動機能は利用できません")
+            return
+        for index, (share, name) in enumerate(self.vaults.items()):
+            iid = f"vault_{index}"
+            self.destination_vault_iids[iid] = share
+            self.destination_targets[iid] = {"share": share, "folder": "",
+                                               "name": "保管庫の直下", "path": f"{name} / 保管庫の直下",
+                                               "kind": "vault", "loaded": False}
+            self.destination_tree.insert("", "end", iid=iid, text=name, open=False)
+            self.destination_tree.insert(iid, "end", iid=f"{iid}_placeholder", text="フォルダ一覧を開く…")
+
+    def destination_opened(self, _event=None):
+        iid = self.destination_tree.focus()
+        target = self.destination_targets.get(iid)
+        if not target or target.get("kind") != "vault" or target.get("loaded") or self.busy:
+            return
+        target["loaded"] = True
+        placeholder = f"{iid}_placeholder"
+        if self.destination_tree.exists(placeholder):
+            self.destination_tree.delete(placeholder)
+        share = target["share"]
+
+        def loaded(nodes):
+            self.insert_destination_folders(iid, share, nodes)
+
+        def failed():
+            target["loaded"] = False
+            if self.destination_tree.exists(iid):
+                self.destination_tree.insert(iid, "end", iid=placeholder, text="再読込するには保管庫を閉じて開く")
+
+        self.background("移動先のフォルダを読み込んでいます…",
+                        lambda: self.cli_factory().folder_tree(share), loaded, failed)
+
+    def insert_destination_folders(self, vault_iid, share, nodes):
+        children = {}
+        for folder_id, node in nodes.items():
+            children.setdefault(node["parent"], []).append((folder_id, node))
+        node_iids = {}
+        pending = list(children.get("", []))
+        inserted = set()
+        while pending:
+            next_pending = []
+            progress = False
+            for folder_id, node in pending:
+                parent_id = node["parent"]
+                if parent_id and parent_id not in node_iids:
+                    next_pending.append((folder_id, node))
+                    continue
+                iid = f"{vault_iid}_folder_{len(node_iids)}"
+                parent_iid = node_iids.get(parent_id, vault_iid)
+                self.destination_targets[iid] = {
+                    "share": share, "folder": folder_id, "name": node["path"],
+                    "path": f"{self.vaults[share]} / {node['path']}", "kind": "folder",
+                    "loaded": True,
+                }
+                node_iids[folder_id] = iid
+                self.destination_tree.insert(parent_iid, "end", iid=iid, text=node["name"])
+                inserted.add(folder_id)
+                progress = True
+                next_pending.extend(children.get(folder_id, []))
+            if not progress:
+                break
+            pending = next_pending
+
+    def table_drag_start(self, event):
+        iid = self.table.identify_row(event.y)
+        if not iid or self.mode != "live" or not self.can_move:
+            self.drag_keys = []
+            return
+        if iid not in self.table.selection():
+            self.table.selection_set(iid)
+        self.drag_keys = [item.key for item in self.selected()]
+        if self.drag_keys and any(self.choices.get(key) != "keep" for key in self.drag_keys):
+            self.status.set("移動先へドラッグするには、選んだ全項目を先に「残す」にしてください。")
+
+    def _tree_target_at_pointer(self, x_root, y_root):
+        tree = self.destination_tree
+        x, y = x_root - tree.winfo_rootx(), y_root - tree.winfo_rooty()
+        if x < 0 or y < 0 or x >= tree.winfo_width() or y >= tree.winfo_height():
+            return None
+        iid = tree.identify_row(y)
+        return (iid, self.destination_targets.get(iid)) if iid else None
+
+    def table_drag_motion(self, event):
+        if not getattr(self, "drag_keys", None):
+            return
+        found = self._tree_target_at_pointer(event.x_root, event.y_root)
+        if found:
+            iid, target = found
+            self.destination_tree.selection_set(iid)
+            if target:
+                self.status.set(f"移動予定先: {target['path']}  ·  ドロップすると予定に追加します")
+
+    def table_drag_release(self, event):
+        keys = getattr(self, "drag_keys", [])
+        self.drag_keys = []
+        if not keys:
+            return
+        found = self._tree_target_at_pointer(event.x_root, event.y_root)
+        if found and found[1]:
+            self.drop_to_destination(keys, found[1])
+
+    def destination_drag_over(self, event):
+        iid = self.destination_tree.identify_row(event.y)
+        if iid and iid in self.destination_targets:
+            self.destination_tree.selection_set(iid)
+
+    def global_drag_motion(self, event):
+        if getattr(self, "drag_keys", None):
+            self.table_drag_motion(event)
+
+    def global_drag_release(self, event):
+        if getattr(self, "drag_keys", None):
+            self.table_drag_release(event)
+
+    def destination_drop(self, event):
+        # The initiating drag is tracked on the main table; releases are handled there.
+        return None
+
+    def drop_to_destination(self, keys, target):
+        if self.mode != "live" or not self.can_move:
+            self.status.set("ライブ読込後に移動できます。CSVでは保管庫を変更できません。")
+            return False
+        items = {item.key: item for item in self.all_items}
+        selected = [items[key] for key in keys if key in items]
+        if len(selected) != len(keys) or not selected:
+            self.status.set("移動する項目を現在の一覧で確認できません。再読込してください。")
+            return False
+        if any(self.choices.get(item.key) != "keep" for item in selected):
+            self.status.set("移動先へドラッグするには、選んだ全項目を先に「残す」にしてください。")
+            return False
+        share, folder, name = target["share"], target["folder"], target["name"]
+        for item in selected:
+            if item.key[0] == share and item.folder == folder:
+                self.pending_moves.pop(item.key, None)
+            else:
+                self.pending_moves[item.key] = {"share": share, "folder": folder, "name": name,
+                                                "path": target["path"]}
+        self.status.set(f"移動予定 {len(self.pending_moves)} 件。保管庫はまだ変更されていません。最後に「移動を適用」を押してください。")
+        self.update_buttons()
+        self.render_items()
+        return True
+
+    def clear_pending_moves(self):
+        self.pending_moves.clear()
+        self.status.set("移動予定を取り消しました。保管庫は変更されていません。")
+        self.update_buttons()
+        self.render_items()
+
+    def perform_pending_moves(self, cli, planned):
+        results = []
+        for item, target in planned:
+            result = cli.move_kept(item, self.vaults, target["share"], target["folder"], target["name"])
+            results.append((item.key, result))
+        return results
+
+    def apply_pending_moves(self):
+        planned = []
+        items = {item.key: item for item in self.all_items}
+        for key, target in self.pending_moves.items():
+            item = items.get(key)
+            if item is None or self.choices.get(key) != "keep":
+                messagebox.showwarning("移動予定を確認", "移動対象が一覧で「残す」になっていません。予定を解除して再設定してください。",
+                                       parent=self.root)
+                return
+            planned.append((item, target.copy()))
+        if not planned:
+            return
+        rows = [(item, f"移動先: {target['path']}") for item, target in planned]
+        cross_vault = any(item.key[0] != target["share"] for item, target in planned)
+        caution = ("\n別の保管庫へ移すと、アクセスできるメンバーが変わる場合があります。"
+                   if cross_vault else "")
+        self.review("移動の適用", rows, "移動を適用", lambda: self.execute_pending_moves(planned),
+                    f"{len(planned)} 件を移動します。ここで適用するまでは、保管庫・フォルダは変更されません。{caution}")
+
+    def execute_pending_moves(self, planned):
+        preferred_group = self.current_group()
+
+        def finished(results):
+            by_key = dict(results)
+            updated = []
+            notices = []
+            for item in self.all_items:
+                result = by_key.get(item.key)
+                if result is None:
+                    updated.append(item)
+                    continue
+                if result.item is not None:
+                    updated.append(result.item)
+                    if result.item.key != item.key:
+                        choice = self.choices.pop(item.key, None)
+                        if choice:
+                            self.choices[result.item.key] = choice
+                else:
+                    updated.append(item)
+                notices.append((item.title, result))
+            self.pending_moves.clear()
+            verified = sum(1 for _, result in notices if result.verified)
+            details = "\n".join(f"{title}: {result.message}" for title, result in notices)
+            text = f"移動を確認できた項目 {verified} / {len(notices)} 件。\n{details}"
+            self.refresh_after_action(updated, text, preferred_group)
+            show = messagebox.showinfo if verified == len(notices) else messagebox.showwarning
+            show("移動結果", text, parent=self.root)
+
+        self.background("移動を適用して状態を確認しています…",
+                        lambda: self.perform_pending_moves(self.cli_factory(), planned), finished,
+                        lambda: self.status.set("移動に失敗しました。一覧はそのままです。移動先を再読込して確認してください。"))
 
     def _insert_group_chunk(self, generation, offset, preferred_group=None):
         if generation != self.render_generation:
@@ -376,8 +647,13 @@ class App:
             for index in range(offset, stop):
                 item = visible[index]
                 choice = self.choices.get(item.key, "")
-                self.table.insert("", "end", iid=str(index), tags=(choice,),
-                                  values=self.row(item, labels.get(choice, "保留" if group else "ゴミ箱")))
+                selection = labels.get(choice, "保留" if group else "ゴミ箱")
+                tags = (choice,)
+                if item.key in self.pending_moves:
+                    selection = f"{selection}・移動予定"
+                    tags = ("move-pending",)
+                self.table.insert("", "end", iid=str(index), tags=tags,
+                                  values=self.row(item, selection))
             if stop < len(visible):
                 self.root.after(1, lambda: insert_chunk(stop))
             else:
@@ -396,6 +672,8 @@ class App:
                 self.choices[item.key] = value
             else:
                 self.choices.pop(item.key, None)
+            if value != "keep":
+                self.pending_moves.pop(item.key, None)
         self.render_items()
         self.table.selection_set(ids)
         self.update_buttons()
@@ -573,7 +851,6 @@ class App:
 
     def move_dialog(self):
         item = self.selected()[0]
-        preferred_group = self.current_group()
         vaults = self.vaults.copy()
         dialog = tk.Toplevel(self.root)
         dialog.title("残す項目の移動先")
@@ -600,31 +877,13 @@ class App:
             destination = list(vaults)[vault.current()]
             folder = folder_ids[folders.current()]
             name = folder_paths[folder]
-            warning = "\n別の保管庫に移すとアクセスできるメンバーが変わることがあります。" if destination != item.key[0] else ""
-            if not messagebox.askyesno("移動を確認",
-                                       f"{item.title}\n{vaults[destination]} / {name} に移動します。{warning}",
-                                       parent=dialog):
-                return
             dialog.destroy()
+            target = {"share": destination, "folder": folder, "name": name,
+                      "path": f"{vaults[destination]} / {name}"}
+            self.drop_to_destination([item.key], target)
+            self.sidebar_tabs.select(self.destinations_tab)
 
-            def finished(result):
-                if result.item is not None:
-                    items = [entry for entry in self.all_items if entry.key != item.key]
-                    items.append(result.item)
-                    choice = self.choices.pop(item.key, None)
-                    if choice:
-                        self.choices[result.item.key] = choice
-                    self.refresh_after_action(items, result.message, preferred_group)
-                else:
-                    self.status.set(result.message + " 一覧はそのままです。")
-                show = messagebox.showinfo if result.verified else messagebox.showwarning
-                show("操作結果", result.message, parent=self.root)
-
-            self.background("残す項目を移動して状態を確認しています…",
-                            lambda: self.cli_factory().move_kept(item, vaults, destination, folder, name),
-                            finished, lambda: self.status.set("移動に失敗しました。一覧はそのままです。再読込して確認してください。"))
-
-        action = self.button(panel, "移動を確認…", run_move)
+        action = self.button(panel, "移動予定に追加", run_move)
 
         def refresh(_=None):
             share = list(vaults)[vault.current()]

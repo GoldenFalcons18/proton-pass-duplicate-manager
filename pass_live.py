@@ -241,7 +241,7 @@ class PassCLI:
             return False
         return all(flag in help_text for flag in (b"--share-id", b"--item-id", b"--field"))
 
-    def folders(self, share):
+    def folder_tree(self, share):
         rows = records(self.json("folder", "list", f"--share-id={share}"), "folders")
         names = {}
         parents = {}
@@ -253,7 +253,7 @@ class PassCLI:
                 name = first_text(content, "name", "title")
             names[key] = name or key
             parents[key] = first_text(row, "parent_id", "parent_folder_id")
-        paths = {"": "保管庫の直下"}
+        paths = {}
         for key, name in names.items():
             parts = [name]
             seen = {key}
@@ -263,6 +263,12 @@ class PassCLI:
                 parts.append(names[parent])
                 parent = parents[parent]
             paths[key] = " / ".join(reversed(parts))
+        return {key: {"name": names[key], "parent": parents[key], "path": paths[key]}
+                for key in names}
+
+    def folders(self, share):
+        paths = {"": "保管庫の直下"}
+        paths.update({key: node["path"] for key, node in self.folder_tree(share).items()})
         return paths
 
     def move_kept(self, item, vaults, destination, folder, folder_name):
