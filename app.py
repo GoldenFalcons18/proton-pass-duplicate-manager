@@ -76,11 +76,29 @@ class App:
 
         pane = ttk.Panedwindow(outer, orient="horizontal")
         pane.pack(fill="both", expand=True)
-        group_panel = ttk.Frame(pane, padding=(0, 0, 8, 0))
+        duplicate_panel = ttk.Frame(pane, padding=(0, 0, 8, 0))
         detail = ttk.Frame(pane)
-        pane.add(group_panel, weight=1)
+        pane.add(duplicate_panel, weight=2)
         pane.add(detail, weight=5)
-        sidebar = ttk.Notebook(group_panel)
+        ttk.Label(duplicate_panel, text="重複している項目", font=("Yu Gothic UI", 10, "bold")).pack(anchor="w", pady=(0, 5))
+        self.duplicate_list = tk.Listbox(duplicate_panel, width=34, exportselection=False,
+                                         font=("Yu Gothic UI", 10), borderwidth=1)
+        duplicate_scroll = ttk.Scrollbar(duplicate_panel, command=self.duplicate_list.yview)
+        self.duplicate_list.configure(yscrollcommand=duplicate_scroll.set)
+        duplicate_scroll.pack(side="right", fill="y")
+        self.duplicate_list.pack(side="left", fill="both", expand=True)
+        self.duplicate_list.bind("<<ListboxSelect>>", lambda _: self.render_items())
+        self.duplicate_list.bind("<ButtonPress-1>", self.candidate_drag_start, add="+")
+        self.duplicate_list.bind("<B1-Motion>", self.table_drag_motion, add="+")
+        self.duplicate_list.bind("<ButtonRelease-1>", self.table_drag_release, add="+")
+
+        detail_pane = ttk.Panedwindow(detail, orient="horizontal")
+        detail_pane.pack(fill="both", expand=True)
+        folder_panel = ttk.Frame(detail_pane, padding=(0, 0, 8, 0))
+        compare_panel = ttk.Frame(detail_pane)
+        detail_pane.add(folder_panel, weight=3)
+        detail_pane.add(compare_panel, weight=5)
+        sidebar = ttk.Notebook(folder_panel)
         sidebar.pack(fill="both", expand=True)
         groups_tab = ttk.Frame(sidebar, padding=(0, 6, 0, 0))
         destinations_tab = ttk.Frame(sidebar, padding=(0, 6, 0, 0))
@@ -112,23 +130,6 @@ class App:
         self.destination_tree.bind("<B1-Motion>", self.destination_drag_over)
         self.destination_tree.bind("<ButtonRelease-1>", self.destination_drop)
 
-        detail_pane = ttk.Panedwindow(detail, orient="horizontal")
-        detail_pane.pack(fill="both", expand=True)
-        candidate_panel = ttk.Frame(detail_pane, padding=(0, 0, 8, 0))
-        compare_panel = ttk.Frame(detail_pane)
-        detail_pane.add(candidate_panel, weight=2)
-        detail_pane.add(compare_panel, weight=5)
-        ttk.Label(candidate_panel, text="重複している項目", font=("Yu Gothic UI", 10, "bold")).pack(anchor="w", pady=(0, 5))
-        self.duplicate_list = tk.Listbox(candidate_panel, width=34, exportselection=False,
-                                         font=("Yu Gothic UI", 10), borderwidth=1)
-        duplicate_scroll = ttk.Scrollbar(candidate_panel, command=self.duplicate_list.yview)
-        self.duplicate_list.configure(yscrollcommand=duplicate_scroll.set)
-        duplicate_scroll.pack(side="right", fill="y")
-        self.duplicate_list.pack(side="left", fill="both", expand=True)
-        self.duplicate_list.bind("<<ListboxSelect>>", lambda _: self.render_items())
-        self.duplicate_list.bind("<ButtonPress-1>", self.candidate_drag_start, add="+")
-        self.duplicate_list.bind("<B1-Motion>", self.table_drag_motion, add="+")
-        self.duplicate_list.bind("<ButtonRelease-1>", self.table_drag_release, add="+")
         self.caption = tk.StringVar(value="項目を選ぶと重複内容を比較できます。")
         ttk.Label(compare_panel, textvariable=self.caption, wraplength=760).pack(anchor="w", pady=(0, 5))
         self.table = self.make_table(compare_panel, selectmode="extended")
@@ -152,7 +153,18 @@ class App:
         self.restore = self.button(row, "選んだ項目を復元…", self.preview_restore)
         self.apply_moves_button = self.preview
         self.cancel_moves_button = self.button(row, "移動予定を取消", self.clear_pending_moves)
+        self._sashes_initialized = False
+        pane.bind("<Map>", lambda _: self.set_default_sashes(pane, detail_pane), add="+")
         self.update_buttons()
+
+    def set_default_sashes(self, pane, detail_pane):
+        if self._sashes_initialized:
+            return
+        if pane.winfo_width() > 850:
+            pane.sashpos(0, 255)
+        if detail_pane.winfo_width() > 650:
+            detail_pane.sashpos(0, 255)
+        self._sashes_initialized = True
 
     def button(self, parent, text, command):
         button = ttk.Button(parent, text=text, command=command)
