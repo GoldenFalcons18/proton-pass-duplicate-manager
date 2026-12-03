@@ -153,18 +153,25 @@ class App:
         self.restore = self.button(row, "選んだ項目を復元…", self.preview_restore)
         self.apply_moves_button = self.preview
         self.cancel_moves_button = self.button(row, "移動予定を取消", self.clear_pending_moves)
-        self._sashes_initialized = False
-        pane.bind("<Map>", lambda _: self.set_default_sashes(pane, detail_pane), add="+")
+        self._outer_sash_initialized = False
+        self._detail_sash_initialized = False
+        pane.bind("<Map>", lambda _: self.set_outer_sash(pane), add="+")
+        detail_pane.bind("<Map>", lambda _: self.set_detail_sash(detail_pane), add="+")
         self.update_buttons()
 
-    def set_default_sashes(self, pane, detail_pane):
-        if self._sashes_initialized:
+    def set_outer_sash(self, pane):
+        if self._outer_sash_initialized:
             return
         if pane.winfo_width() > 850:
             pane.sashpos(0, 255)
+        self._outer_sash_initialized = True
+
+    def set_detail_sash(self, detail_pane):
+        if self._detail_sash_initialized:
+            return
         if detail_pane.winfo_width() > 650:
             detail_pane.sashpos(0, 255)
-        self._sashes_initialized = True
+        self._detail_sash_initialized = True
 
     def button(self, parent, text, command):
         button = ttk.Button(parent, text=text, command=command)
