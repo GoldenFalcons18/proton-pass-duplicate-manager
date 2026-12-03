@@ -510,6 +510,7 @@ class App:
             return
         self.browse_filter = target
         self.render_duplicate_list()
+        self.render_items()
 
     def clear_destination_roots(self):
         self.destination_tree.delete(*self.destination_tree.get_children())
