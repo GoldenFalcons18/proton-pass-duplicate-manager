@@ -12,10 +12,10 @@ from diagnostic_log import LOG_PATH, event as log_event
 from app_resources import resource_dir
 
 HERE = resource_dir(__file__)
-APP_VERSION = "1.2.0"
-COLUMNS = ("selection", "title", "vault", "passkey", "email", "user", "hosts")
-LABELS = ("選択", "ログイン項目", "保管庫 / 参照元", "パスキー", "メール", "ユーザー名", "ホスト")
-WIDTHS = (105, 145, 140, 65, 160, 100, 230)
+APP_VERSION = "1.3.0"
+COLUMNS = ("selection", "title", "vault", "destination", "passkey", "email", "user", "hosts")
+LABELS = ("選択", "ログイン項目", "保管庫（現在）", "移動先", "パスキー", "メール", "ユーザー名", "ホスト")
+WIDTHS = (135, 145, 140, 180, 65, 160, 100, 230)
 
 
 class App:
@@ -32,6 +32,10 @@ class App:
         self.destination_targets = {}
         self.destination_vault_iids = {}
         self.group_keys = []
+        self.duplicate_rows = []
+        self.browse_targets = {}
+        self.browse_vault_iids = {}
+        self.browse_filter = None
         self.vaults = {}
         self.can_write = False
         self.can_move = False
@@ -81,19 +85,21 @@ class App:
         groups_tab = ttk.Frame(sidebar, padding=(0, 6, 0, 0))
         destinations_tab = ttk.Frame(sidebar, padding=(0, 6, 0, 0))
         self.destinations_tab = destinations_tab
-        sidebar.add(groups_tab, text="重複候補")
+        sidebar.add(groups_tab, text="保管庫・フォルダ")
         sidebar.add(destinations_tab, text="移動先")
         self.sidebar_tabs = sidebar
-        groups_panel = ttk.Frame(groups_tab)
-        groups_panel.pack(fill="both", expand=True)
-        self.group_list = tk.Listbox(groups_panel, width=28, exportselection=False,
-                                     font=("Yu Gothic UI", 10), borderwidth=1)
-        groups_scroll = ttk.Scrollbar(groups_panel, command=self.group_list.yview)
-        self.group_list.configure(yscrollcommand=groups_scroll.set)
-        groups_scroll.pack(side="right", fill="y")
-        self.group_list.pack(side="left", fill="both", expand=True)
-        self.group_list.bind("<<ListboxSelect>>", lambda _: self.render_items())
-        ttk.Label(destinations_tab, text="残す行をフォルダへドラッグします。\n移動は最後に適用するまで行われません。",
+        ttk.Label(groups_tab, text="保管庫やフォルダを選ぶと、その場所にある重複項目を一覧表示します。",
+                  wraplength=225, justify="left").pack(anchor="w", pady=(0, 6))
+        browse_panel = ttk.Frame(groups_tab)
+        browse_panel.pack(fill="both", expand=True)
+        self.browse_tree = ttk.Treeview(browse_panel, show="tree", selectmode="browse")
+        browse_scroll = ttk.Scrollbar(browse_panel, command=self.browse_tree.yview)
+        self.browse_tree.configure(yscrollcommand=browse_scroll.set)
+        browse_scroll.pack(side="right", fill="y")
+        self.browse_tree.pack(side="left", fill="both", expand=True)
+        self.browse_tree.bind("<<TreeviewOpen>>", self.browse_opened)
+        self.browse_tree.bind("<<TreeviewSelect>>", self.browse_selected)
+        ttk.Label(destinations_tab, text="項目をフォルダへドラッグします。移動予定は自動で「残す」扱いになります。\n最後の「適用」までは移動しません。",
                   wraplength=220, justify="left").pack(anchor="w", pady=(0, 6))
         dest_panel = ttk.Frame(destinations_tab)
         dest_panel.pack(fill="both", expand=True)
@@ -106,9 +112,26 @@ class App:
         self.destination_tree.bind("<B1-Motion>", self.destination_drag_over)
         self.destination_tree.bind("<ButtonRelease-1>", self.destination_drop)
 
-        self.caption = tk.StringVar(value="登録可能ドメインとアカウントで比較")
-        ttk.Label(detail, textvariable=self.caption, wraplength=760).pack(anchor="w", pady=(0, 5))
-        self.table = self.make_table(detail, selectmode="extended")
+        detail_pane = ttk.Panedwindow(detail, orient="horizontal")
+        detail_pane.pack(fill="both", expand=True)
+        candidate_panel = ttk.Frame(detail_pane, padding=(0, 0, 8, 0))
+        compare_panel = ttk.Frame(detail_pane)
+        detail_pane.add(candidate_panel, weight=2)
+        detail_pane.add(compare_panel, weight=5)
+        ttk.Label(candidate_panel, text="重複している項目", font=("Yu Gothic UI", 10, "bold")).pack(anchor="w", pady=(0, 5))
+        self.duplicate_list = tk.Listbox(candidate_panel, width=34, exportselection=False,
+                                         font=("Yu Gothic UI", 10), borderwidth=1)
+        duplicate_scroll = ttk.Scrollbar(candidate_panel, command=self.duplicate_list.yview)
+        self.duplicate_list.configure(yscrollcommand=duplicate_scroll.set)
+        duplicate_scroll.pack(side="right", fill="y")
+        self.duplicate_list.pack(side="left", fill="both", expand=True)
+        self.duplicate_list.bind("<<ListboxSelect>>", lambda _: self.render_items())
+        self.duplicate_list.bind("<ButtonPress-1>", self.candidate_drag_start, add="+")
+        self.duplicate_list.bind("<B1-Motion>", self.table_drag_motion, add="+")
+        self.duplicate_list.bind("<ButtonRelease-1>", self.table_drag_release, add="+")
+        self.caption = tk.StringVar(value="項目を選ぶと重複内容を比較できます。")
+        ttk.Label(compare_panel, textvariable=self.caption, wraplength=760).pack(anchor="w", pady=(0, 5))
+        self.table = self.make_table(compare_panel, selectmode="extended")
         self.table.tag_configure("keep", background="#e4f5ee")
         self.table.tag_configure("remove", background="#fde9e5")
         self.table.tag_configure("move-pending", background="#e9e7ff")
@@ -118,16 +141,16 @@ class App:
         self.table.bind("<ButtonRelease-1>", self.table_drag_release, add="+")
         self.root.bind_all("<B1-Motion>", self.global_drag_motion, add="+")
         self.root.bind_all("<ButtonRelease-1>", self.global_drag_release, add="+")
-        row = ttk.Frame(detail)
+        row = ttk.Frame(compare_panel)
         row.pack(fill="x", pady=(8, 0))
         self.keep = self.button(row, "残す", lambda: self.mark("keep"))
         self.remove = self.button(row, "除外候補", lambda: self.mark("remove"))
         self.clear = self.button(row, "保留", lambda: self.mark(""))
         self.move = self.button(row, "移動先を選択…", self.move_dialog)
         self.merge = self.button(row, "URLを統合…", self.merge_dialog)
-        self.preview = self.button(row, "プレビュー…", self.preview_plan)
+        self.preview = self.button(row, "適用…", self.preview_plan)
         self.restore = self.button(row, "選んだ項目を復元…", self.preview_restore)
-        self.apply_moves_button = self.button(row, "移動を適用 (0)", self.apply_pending_moves)
+        self.apply_moves_button = self.preview
         self.cancel_moves_button = self.button(row, "移動予定を取消", self.clear_pending_moves)
         self.update_buttons()
 
@@ -160,20 +183,24 @@ class App:
         selected = self.selected()
         active_view = self.mode in ("offline", "live")
         can_mark = active_view and bool(selected)
-        self.apply_moves_button.configure(text=f"移動を適用 ({len(self.pending_moves)})")
+        trash_count = sum(1 for key, value in self.choices.items() if value == "remove")
+        can_apply = ((self.mode == "live" and
+                      ((self.can_move and bool(self.pending_moves)) or
+                       (self.can_write and trash_count > 0))) or
+                     (self.mode == "offline" and bool(self.groups)))
+        self.apply_moves_button.configure(
+            text=(f"適用…  (ゴミ箱 {trash_count} / 移動 {len(self.pending_moves)})"
+                  if self.mode == "live" else "プレビュー・保存…"))
         self.remove.configure(text="ゴミ箱候補" if self.mode == "live" else "除外候補")
         for button, enabled in (
             (self.open_button, True), (self.sample_button, True), (self.live_button, True),
             (self.trash_button, True), (self.keep, can_mark), (self.remove, can_mark),
-            (self.clear, can_mark), (self.preview, active_view and bool(self.groups)),
-            (self.move, self.mode == "live" and self.can_move and len(selected) == 1
-             and self.choices.get(selected[0].key) == "keep"),
+            (self.clear, can_mark), (self.preview, can_apply),
+            (self.move, self.mode == "live" and self.can_move and len(selected) == 1),
             (self.merge, self.mode == "live" and self.can_update and len(selected) == 1
              and self.choices.get(selected[0].key) == "keep" and
-             self.group_list.curselection() and len(self.groups.get(
-                 self.group_keys[self.group_list.curselection()[0]], [])) > 1),
+             self.current_group() and len(self.groups.get(self.current_group(), [])) > 1),
             (self.restore, self.mode == "trash" and self.can_write and bool(selected)),
-            (self.apply_moves_button, self.mode == "live" and self.can_move and bool(self.pending_moves)),
             (self.cancel_moves_button, bool(self.pending_moves)),
         ):
             button.configure(state="normal" if enabled and not self.busy else "disabled")
@@ -338,7 +365,10 @@ class App:
 
         def finish(result):
             self.vaults, items, groups, self.can_write, self.can_move, self.can_update = result
-            self.populate_destination_roots() if state == "active" else self.clear_destination_roots()
+            if state == "active":
+                self.populate_destination_roots()
+            else:
+                self.clear_destination_roots()
             self.install("live" if state == "active" else "trash", items, groups)
 
         self.background("公式 CLI からログイン項目を読み込んでいます…", job, finish,
@@ -361,6 +391,7 @@ class App:
         self.groups = (prepared_groups if prepared_groups is not None else
                        groups_for(items) if mode in ("offline", "live") else {})
         self.trash = items if mode == "trash" else []
+        self.populate_browse_roots()
         if mode != "live":
             self.clear_destination_roots()
             if mode:
@@ -372,7 +403,7 @@ class App:
         self.group_keys = list(self.groups)
         self.render_generation += 1
         generation = self.render_generation
-        self.group_list.delete(0, "end")
+        self.duplicate_list.delete(0, "end")
         self.table.delete(*self.table.get_children())
         self.caption.set("画面に一覧を反映しています…")
         if mode == "trash":
@@ -387,6 +418,98 @@ class App:
         self.busy = True
         self.update_buttons()
         self._insert_group_chunk(generation, 0, preferred_group)
+
+    def populate_browse_roots(self):
+        self.browse_tree.delete(*self.browse_tree.get_children())
+        self.browse_targets.clear()
+        self.browse_vault_iids.clear()
+        if self.mode == "live":
+            for index, (share, name) in enumerate(self.vaults.items()):
+                iid = f"browse_vault_{index}"
+                self.browse_vault_iids[iid] = share
+                self.browse_targets[iid] = {"share": share, "folder": None, "kind": "vault", "name": name}
+                self.browse_tree.insert("", "end", iid=iid,
+                                        text=f"{name}  (重複 {self.count_duplicates_for_share(share)})")
+                self.browse_tree.insert(iid, "end", iid=f"{iid}_placeholder", text="フォルダを開く…")
+            roots = self.browse_tree.get_children("")
+            if roots:
+                self.browse_tree.selection_set(roots[0])
+                self.browse_filter = self.browse_targets[roots[0]]
+        else:
+            label = "ゴミ箱" if self.mode == "trash" else "重複候補すべて"
+            iid = "browse_all"
+            self.browse_targets[iid] = {"share": None, "folder": None, "kind": "all", "name": label}
+            count = len(self.all_items) if self.mode == "trash" else len(
+                {item.key for members in self.groups.values() for item in members})
+            self.browse_tree.insert("", "end", iid=iid, text=f"{label}  ({count})")
+            self.browse_tree.selection_set(iid)
+            self.browse_filter = self.browse_targets[iid]
+
+    def count_duplicates_for_share(self, share):
+        keys = {item.key for members in self.groups.values() for item in members}
+        return sum(1 for item in self.all_items if item.key[0] == share and item.key in keys)
+
+    def browse_opened(self, _event=None):
+        iid = self.browse_tree.focus()
+        target = self.browse_targets.get(iid)
+        if not target or target["kind"] != "vault" or target.get("loaded") or self.busy:
+            return
+        target["loaded"] = True
+        placeholder = f"{iid}_placeholder"
+        if self.browse_tree.exists(placeholder):
+            self.browse_tree.delete(placeholder)
+        share = target["share"]
+
+        def loaded(nodes):
+            self.insert_browse_folders(iid, share, nodes)
+
+        def failed():
+            target["loaded"] = False
+            if self.browse_tree.exists(iid):
+                self.browse_tree.insert(iid, "end", iid=placeholder, text="フォルダを取得できません")
+
+        self.background("保管庫のフォルダを読み込んでいます…",
+                        lambda: self.cli_factory().folder_tree(share), loaded, failed)
+
+    def insert_browse_folders(self, vault_iid, share, nodes):
+        children = {}
+        for folder_id, node in nodes.items():
+            children.setdefault(node["parent"], []).append((folder_id, node))
+        node_iids = {}
+        pending = list(children.get("", []))
+        while pending:
+            next_pending = []
+            progress = False
+            for folder_id, node in pending:
+                parent_id = node["parent"]
+                if parent_id and parent_id not in node_iids:
+                    next_pending.append((folder_id, node))
+                    continue
+                iid = f"{vault_iid}_folder_{len(node_iids)}"
+                parent_iid = node_iids.get(parent_id, vault_iid)
+                self.browse_targets[iid] = {"share": share, "folder": folder_id,
+                                            "kind": "folder", "name": node["path"]}
+                duplicate_keys = {item.key for members in self.groups.values() for item in members}
+                count = sum(1 for item in self.all_items if item.key[0] == share and
+                            item.folder == folder_id and item.key in duplicate_keys)
+                self.browse_tree.insert(parent_iid, "end", iid=iid,
+                                        text=f"{node['name']}  ({count})")
+                node_iids[folder_id] = iid
+                progress = True
+                next_pending.extend(children.get(folder_id, []))
+            if not progress:
+                break
+            pending = next_pending
+
+    def browse_selected(self, _event=None):
+        selection = self.browse_tree.selection()
+        if not selection:
+            return
+        target = self.browse_targets.get(selection[0])
+        if not target:
+            return
+        self.browse_filter = target
+        self.render_duplicate_list()
 
     def clear_destination_roots(self):
         self.destination_tree.delete(*self.destination_tree.get_children())
@@ -468,8 +591,20 @@ class App:
         if iid not in self.table.selection():
             self.table.selection_set(iid)
         self.drag_keys = [item.key for item in self.selected()]
-        if self.drag_keys and any(self.choices.get(key) != "keep" for key in self.drag_keys):
-            self.status.set("移動先へドラッグするには、選んだ全項目を先に「残す」にしてください。")
+
+    def candidate_drag_start(self, event):
+        if self.mode != "live" or not self.can_move:
+            self.drag_keys = []
+            return
+        index = self.duplicate_list.nearest(event.y)
+        if index < 0 or index >= len(self.duplicate_rows):
+            self.drag_keys = []
+            return
+        self.duplicate_list.selection_clear(0, "end")
+        self.duplicate_list.selection_set(index)
+        self.render_items()
+        item = self.duplicate_rows[index][1]
+        self.drag_keys = [item.key]
 
     def _tree_target_at_pointer(self, x_root, y_root):
         tree = self.destination_tree
@@ -524,17 +659,15 @@ class App:
         if len(selected) != len(keys) or not selected:
             self.status.set("移動する項目を現在の一覧で確認できません。再読込してください。")
             return False
-        if any(self.choices.get(item.key) != "keep" for item in selected):
-            self.status.set("移動先へドラッグするには、選んだ全項目を先に「残す」にしてください。")
-            return False
         share, folder, name = target["share"], target["folder"], target["name"]
         for item in selected:
+            self.choices[item.key] = "keep"
             if item.key[0] == share and item.folder == folder:
                 self.pending_moves.pop(item.key, None)
             else:
                 self.pending_moves[item.key] = {"share": share, "folder": folder, "name": name,
                                                 "path": target["path"]}
-        self.status.set(f"移動予定 {len(self.pending_moves)} 件。保管庫はまだ変更されていません。最後に「移動を適用」を押してください。")
+        self.status.set(f"移動予定 {len(self.pending_moves)} 件。保管庫はまだ変更されていません。ゴミ箱候補と一緒に「適用」できます。")
         self.update_buttons()
         self.render_items()
         return True
@@ -545,82 +678,49 @@ class App:
         self.update_buttons()
         self.render_items()
 
-    def perform_pending_moves(self, cli, planned):
-        results = []
-        for item, target in planned:
-            result = cli.move_kept(item, self.vaults, target["share"], target["folder"], target["name"])
-            results.append((item.key, result))
-        return results
-
     def apply_pending_moves(self):
-        planned = []
-        items = {item.key: item for item in self.all_items}
-        for key, target in self.pending_moves.items():
-            item = items.get(key)
-            if item is None or self.choices.get(key) != "keep":
-                messagebox.showwarning("移動予定を確認", "移動対象が一覧で「残す」になっていません。予定を解除して再設定してください。",
-                                       parent=self.root)
-                return
-            planned.append((item, target.copy()))
-        if not planned:
-            return
-        rows = [(item, f"移動先: {target['path']}") for item, target in planned]
-        cross_vault = any(item.key[0] != target["share"] for item, target in planned)
-        caution = ("\n別の保管庫へ移すと、アクセスできるメンバーが変わる場合があります。"
-                   if cross_vault else "")
-        self.review("移動の適用", rows, "移動を適用", lambda: self.execute_pending_moves(planned),
-                    f"{len(planned)} 件を移動します。ここで適用するまでは、保管庫・フォルダは変更されません。{caution}")
-
-    def execute_pending_moves(self, planned):
-        preferred_group = self.current_group()
-
-        def finished(results):
-            by_key = dict(results)
-            updated = []
-            notices = []
-            for item in self.all_items:
-                result = by_key.get(item.key)
-                if result is None:
-                    updated.append(item)
-                    continue
-                if result.item is not None:
-                    updated.append(result.item)
-                    if result.item.key != item.key:
-                        choice = self.choices.pop(item.key, None)
-                        if choice:
-                            self.choices[result.item.key] = choice
-                else:
-                    updated.append(item)
-                notices.append((item.title, result))
-            self.pending_moves.clear()
-            verified = sum(1 for _, result in notices if result.verified)
-            details = "\n".join(f"{title}: {result.message}" for title, result in notices)
-            text = f"移動を確認できた項目 {verified} / {len(notices)} 件。\n{details}"
-            self.refresh_after_action(updated, text, preferred_group)
-            show = messagebox.showinfo if verified == len(notices) else messagebox.showwarning
-            show("移動結果", text, parent=self.root)
-
-        self.background("移動を適用して状態を確認しています…",
-                        lambda: self.perform_pending_moves(self.cli_factory(), planned), finished,
-                        lambda: self.status.set("移動に失敗しました。一覧はそのままです。移動先を再読込して確認してください。"))
+        self.preview_plan()
 
     def _insert_group_chunk(self, generation, offset, preferred_group=None):
         if generation != self.render_generation:
             return
         stop = min(offset + 300, len(self.group_keys))
-        for site, account in self.group_keys[offset:stop]:
-            self.group_list.insert("end", f"{site}  ({len(self.groups[site, account])})  {account}")
         if stop < len(self.group_keys):
             self.status.set(f"重複候補を表示しています… {stop}/{len(self.group_keys)}")
             self.root.after(1, lambda: self._insert_group_chunk(generation, stop, preferred_group))
             return
-        if self.group_keys:
-            index = self.group_keys.index(preferred_group) if preferred_group in self.group_keys else 0
-            self.group_list.selection_set(index)
+        self.render_duplicate_list(preferred_group)
         self.busy = False
         self.render_items()
         log_event("ui_render_completed", stage=self.mode, group_count=len(self.group_keys))
         self.update_buttons()
+
+    def render_duplicate_list(self, preferred_group=None):
+        self.duplicate_list.delete(0, "end")
+        self.duplicate_rows = []
+        if self.mode == "trash":
+            self.duplicate_rows = [(None, item) for item in self.trash]
+        else:
+            target = self.browse_filter or {"kind": "all", "share": None, "folder": None}
+            for group in self.group_keys:
+                for item in self.groups[group]:
+                    if target.get("kind") == "vault" and item.key[0] != target["share"]:
+                        continue
+                    if target.get("kind") == "folder" and (
+                            item.key[0] != target["share"] or item.folder != target["folder"]):
+                        continue
+                    self.duplicate_rows.append((group, item))
+        for group, item in self.duplicate_rows:
+            domain = group[0] if group else "ゴミ箱"
+            account = group[1] if group else (item.email or item.username)
+            self.duplicate_list.insert("end", f"{item.title}  —  {account}  ·  {domain}")
+        if self.duplicate_rows:
+            index = next((i for i, (group, _) in enumerate(self.duplicate_rows)
+                          if group == preferred_group), 0)
+            self.duplicate_list.selection_set(index)
+            self.duplicate_list.see(index)
+        else:
+            self.caption.set("この保管庫・フォルダに重複候補はありません。")
 
     def labels(self):
         return {"keep": "残す", "remove": "ゴミ箱候補" if self.mode == "live" else "除外候補"}
@@ -628,15 +728,17 @@ class App:
     def render_items(self):
         self.render_generation += 1
         generation = self.render_generation
-        selected_group = self.group_list.curselection()
-        group = self.group_keys[selected_group[0]] if selected_group else None
+        selected = self.duplicate_list.curselection()
+        selected_row = self.duplicate_rows[selected[0]] if selected and selected[0] < len(self.duplicate_rows) else None
+        group = selected_row[0] if selected_row else None
+        selected_item = selected_row[1] if selected_row else None
         self.visible = self.trash if self.mode == "trash" else self.groups.get(group, [])
         if group:
-            self.caption.set(f"{group[0]}  /  {group[1]}  ·  Ctrl / Shift で複数選択")
+            self.caption.set(f"{group[0]}  /  {group[1]}  ·  重複 {len(self.visible)} 件")
         elif self.mode == "trash":
             self.caption.set("復元するログインを選択してください。")
         else:
-            self.caption.set("登録可能ドメインとアカウントで比較")
+            self.caption.set("項目を選ぶと重複内容を比較できます。")
         self.table.delete(*self.table.get_children())
         labels = self.labels()
         visible = self.visible
@@ -650,10 +752,15 @@ class App:
                 selection = labels.get(choice, "保留" if group else "ゴミ箱")
                 tags = (choice,)
                 if item.key in self.pending_moves:
-                    selection = f"{selection}・移動予定"
+                    selection = "残す（移動予定）"
                     tags = ("move-pending",)
                 self.table.insert("", "end", iid=str(index), tags=tags,
                                   values=self.row(item, selection))
+            if offset == 0 and selected_item is not None:
+                selected_index = next((i for i, item in enumerate(visible)
+                                       if item.key == selected_item.key), None)
+                if selected_index is not None:
+                    self.table.selection_set(str(selected_index))
             if stop < len(visible):
                 self.root.after(1, lambda: insert_chunk(stop))
             else:
@@ -661,9 +768,11 @@ class App:
         insert_chunk()
         self.update_buttons()
 
-    @staticmethod
-    def row(item, selection):
-        return selection, item.title, item.origin, item.passkeys, item.email, item.username, ", ".join(item.hosts)
+    def row(self, item, selection):
+        target = self.pending_moves.get(item.key)
+        destination = target["path"] if target else "—"
+        return (selection, item.title, item.origin, destination, item.passkeys,
+                item.email, item.username, ", ".join(item.hosts))
 
     def mark(self, value):
         ids = self.table.selection()
@@ -716,12 +825,93 @@ class App:
             self.review("オフラインの整理結果", rows, "照合結果 CSV を保存", self.save_report,
                         "選択を照合結果 CSV に保存します。元ファイルと保管庫は変更されません。")
             return
-        rows = [(item, "ゴミ箱へ") for item in targets] + [(item, "残す") for item in keepers]
+        planned = []
+        item_map = {item.key: item for item in self.all_items}
+        for key, target in self.pending_moves.items():
+            item = item_map.get(key)
+            if item is None or self.choices.get(key) != "keep":
+                messagebox.showwarning("移動予定を確認", "移動対象が現在の一覧で「残す」になっていません。予定を解除して再設定してください。",
+                                       parent=self.root)
+                return
+            planned.append((item, target.copy()))
+        if self.mode == "live" and targets and not self.can_write:
+            messagebox.showerror("操作できません", "CLI のゴミ箱操作が利用できません。移動予定は、ゴミ箱候補を解除してから適用してください。",
+                                 parent=self.root)
+            return
+        if self.mode == "live" and planned and not self.can_move:
+            messagebox.showerror("操作できません", "CLI の移動機能が利用できません。移動予定を解除してから適用してください。",
+                                 parent=self.root)
+            return
+        rows = ([(item, "ゴミ箱へ") for item in targets] +
+                [(item, "残す") for item in keepers] +
+                [(item, f"移動先: {target['path']}") for item, target in planned])
         extra = ("パスキーが「あり」または「不明」の項目を含みます。"
                  if any(item.passkeys != "なし" for item in targets) else "")
-        action = (lambda: self.apply_change(targets, keepers)) if targets and self.can_write else None
-        self.review("ライブ操作の確認", rows, "選んだ項目をゴミ箱へ", action,
-                    f"移動 {len(targets)} 件 / 残す {len(keepers)} 件。{extra}")
+        if not targets and not planned:
+            messagebox.showinfo("適用する操作はありません", "ゴミ箱候補または移動予定を追加してください。", parent=self.root)
+            return
+        cross_vault = any(item.key[0] != target["share"] for item, target in planned)
+        caution = ("\n別の保管庫へ移すと、アクセスできるメンバーが変わる場合があります。"
+                   if cross_vault else "")
+        note = (f"ゴミ箱へ {len(targets)} 件 / フォルダ移動 {len(planned)} 件。\n"
+                f"確認して「適用」を押すと両方を実行します。{extra}{caution}")
+        self.review("操作内容の確認", rows, "適用", lambda: self.execute_combined(targets, keepers, planned), note)
+
+    def execute_combined(self, targets, keepers, planned):
+        preferred_group = self.current_group()
+
+        def job():
+            cli = self.cli_factory()
+            trashed, trash_detail = (cli.change(targets, keepers, self.vaults)
+                                     if targets else ([], ""))
+            moved = []
+            for item, target in planned:
+                try:
+                    moved.append((item.key, cli.move_kept(
+                        item, self.vaults, target["share"], target["folder"], target["name"]), ""))
+                except Exception as exc:
+                    moved.append((item.key, None, str(exc)))
+            return trashed, trash_detail, moved
+
+        def finished(result):
+            trashed, trash_detail, moved = result
+            removed = {item.key for item in trashed}
+            moved_by_key = {key: (move_result, error) for key, move_result, error in moved}
+            updated = []
+            move_success = 0
+            move_messages = []
+            for item in self.all_items:
+                if item.key in removed:
+                    continue
+                move_result, error = moved_by_key.get(item.key, (None, ""))
+                if move_result:
+                    updated.append(move_result.item or item)
+                    move_messages.append(f"{item.title}: {move_result.message}")
+                    if move_result.verified:
+                        move_success += 1
+                    if move_result.item and move_result.item.key != item.key:
+                        choice = self.choices.pop(item.key, None)
+                        if choice:
+                            self.choices[move_result.item.key] = choice
+                else:
+                    updated.append(item)
+                    if error:
+                        move_messages.append(f"{item.title}: {error}")
+            self.pending_moves.clear()
+            messages = [f"ゴミ箱を確認: {len(trashed)} / {len(targets)} 件"]
+            if trash_detail:
+                messages.append(trash_detail)
+            if planned:
+                messages.append(f"移動を確認: {move_success} / {len(planned)} 件")
+                messages.extend(move_messages)
+            text = "\n".join(messages)
+            self.refresh_after_action(updated, text, preferred_group)
+            okay = len(trashed) == len(targets) and move_success == len(planned) and not trash_detail
+            show = messagebox.showinfo if okay else messagebox.showwarning
+            show("適用結果", text, parent=self.root)
+
+        self.background("選んだ操作を適用して状態を確認しています…", job, finished,
+                        lambda: self.status.set("適用に失敗しました。一覧はそのままです。ライブ状態を再読込して確認してください。"))
 
     def save_report(self):
         path = filedialog.asksaveasfilename(parent=self.root, defaultextension=".csv",
@@ -746,8 +936,8 @@ class App:
                     f"{len(targets)} 件をゴミ箱から元の保管庫に戻します。")
 
     def current_group(self):
-        selected = self.group_list.curselection()
-        return self.group_keys[selected[0]] if selected else None
+        selected = self.duplicate_list.curselection()
+        return self.duplicate_rows[selected[0]][0] if selected and selected[0] < len(self.duplicate_rows) else None
 
     def refresh_after_action(self, items, text, preferred_group=None):
         """Update the current screen without blanking the remaining candidates."""

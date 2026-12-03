@@ -271,6 +271,83 @@ class LiveTests(unittest.TestCase):
 
 
 class GuiTests(unittest.TestCase):
+    def test_folder_tree_filters_duplicate_item_list(self):
+        root = tk.Tk()
+        root.withdraw()
+        cli = FakeCLI()
+        try:
+            for raw in cli.active["vault-1"].values():
+                raw["folder_id"] = "folder"
+            app = App(root, cli_factory=lambda: cli)
+            app.vaults = cli.vaults()
+            items = list(cli.listing(app.vaults, "active").values())
+            app.install("live", items)
+            while app.busy:
+                root.update()
+            vault_iid = app.browse_tree.get_children("")[0]
+            app.browse_tree.focus(vault_iid)
+            app.browse_opened()
+            while app.busy:
+                root.update()
+            folder_iid = next(iid for iid, target in app.browse_targets.items()
+                              if target.get("folder") == "folder")
+            app.browse_tree.selection_set(folder_iid)
+            root.update()
+            self.assertEqual(len(app.duplicate_rows), 2)
+            self.assertTrue(all(item.folder == "folder" for _, item in app.duplicate_rows))
+            self.assertEqual(app.current_group(), ("google.com", "crew@example.invalid"))
+        finally:
+            root.destroy()
+
+    def test_single_apply_confirms_trash_and_folder_move_together(self):
+        root = tk.Tk()
+        root.withdraw()
+        cli = FakeCLI()
+        try:
+            app = App(root, cli_factory=lambda: cli)
+            app.vaults = cli.vaults()
+            app.can_move = True
+            app.can_write = True
+            items = list(cli.listing(app.vaults, "active").values())
+            app.install("live", items)
+            while app.busy:
+                root.update()
+            keeper = next(value for value in items if value.key[1] == "keep")
+            discarded = next(value for value in items if value.key[1] == "remove")
+            app.choices[discarded.key] = "remove"
+            app.drop_to_destination([keeper.key], {"share": "vault-1", "folder": "folder",
+                                                   "name": "Logins", "path": "Personal / Logins"})
+            app.update_buttons()
+            self.assertEqual(app.choices[keeper.key], "keep")
+            self.assertEqual(app.row(keeper, "残す")[3], "Personal / Logins")
+            self.assertIn("ゴミ箱 1 / 移動 1", app.apply_moves_button.cget("text"))
+            app.apply_moves_button.invoke()
+            dialog = next(child for child in root.winfo_children() if isinstance(child, tk.Toplevel))
+
+            def descendants(widget):
+                yield widget
+                for child in widget.winfo_children():
+                    yield from descendants(child)
+
+            buttons = [widget for widget in descendants(dialog) if isinstance(widget, ttk.Button)]
+            self.assertTrue(any(button.cget("text") == "適用" for button in buttons))
+            self.assertIn("remove", cli.active["vault-1"])
+            self.assertIsNone(cli.active["vault-1"]["keep"]["folder_id"])
+            with patch("app.messagebox.askyesno", return_value=True), \
+                    patch("app.messagebox.showinfo"), patch("app.messagebox.showwarning"):
+                next(button for button in buttons if button.cget("text") == "適用").invoke()
+                deadline = time.monotonic() + 10
+                while app.busy and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.01)
+                while app.busy:
+                    root.update()
+            self.assertNotIn("remove", cli.active["vault-1"])
+            self.assertEqual(cli.active["vault-1"]["keep"]["folder_id"], "folder")
+            self.assertFalse(app.pending_moves)
+        finally:
+            root.destroy()
+
     def test_drag_move_is_queued_until_apply(self):
         root = tk.Tk()
         root.deiconify()
@@ -297,7 +374,6 @@ class GuiTests(unittest.TestCase):
             app.sidebar_tabs.select(app.destinations_tab)
             root.update_idletasks()
             keeper = next(value for value in items if value.key[1] == "keep")
-            app.choices[keeper.key] = "keep"
             source_box = app.table.bbox("0")
             target_box = app.destination_tree.bbox(folder_iid)
             self.assertTrue(source_box and target_box)
@@ -324,7 +400,7 @@ class GuiTests(unittest.TestCase):
                     yield from descendants(child)
 
             apply_button = next(widget for widget in descendants(dialog)
-                                if isinstance(widget, ttk.Button) and widget.cget("text") == "移動を適用")
+                                if isinstance(widget, ttk.Button) and widget.cget("text") == "適用")
             with patch("app.messagebox.askyesno", return_value=True), \
                     patch("app.messagebox.showinfo"), patch("app.messagebox.showwarning"):
                 apply_button.invoke()
@@ -368,11 +444,12 @@ class GuiTests(unittest.TestCase):
         try:
             root.withdraw()
             app = App(root)
-            self.assertIn("v1.2.0", root.title())
+            self.assertIn("v1.3.0", root.title())
             app.install("offline", read_export(Path(__file__).with_name("sample.csv")))
-            index = app.group_keys.index(("google.com", "crew@example.invalid"))
-            app.group_list.selection_clear(0, "end")
-            app.group_list.selection_set(index)
+            index = next(i for i, (group, _) in enumerate(app.duplicate_rows)
+                         if group == ("google.com", "crew@example.invalid"))
+            app.duplicate_list.selection_clear(0, "end")
+            app.duplicate_list.selection_set(index)
             app.render_items()
             self.assertEqual(app.table.set("0", "passkey"), "あり")
             app.table.selection_set("0")
